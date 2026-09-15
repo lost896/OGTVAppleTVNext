@@ -1,6 +1,5 @@
-# OGTV Apple TV — Latest
+# OGTV Apple TV Next
 
-This is the current working Apple TV project, promoted from the newer
-`UnPlugged/OGTVAppleTVFixed` copy on August 26, 2026.
+This is the rebuilt Apple TV experience, based on the existing unified API/resolver contract.
 
-Open `OGTVAppleTVFixed.xcodeproj` in Xcode to build and install it.
+Open `OGTVAppleTVNext.xcodeproj` in Xcode to build and install it.

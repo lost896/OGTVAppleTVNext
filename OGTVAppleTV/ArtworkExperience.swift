@@ -105,7 +105,8 @@ struct CinematicBackground: View {
     var body: some View {
         ZStack {
             OGTVTheme.background
-            if let url = usable.isEmpty ? nil : usable[index % usable.count] {
+            if !usable.isEmpty {
+                let url = usable[index % usable.count]
                 OGTVArtwork(url: url, title: title)
                     .scaleEffect(reduceMotion ? 1 : (drift ? 1.08 : 1.015))
                     .offset(x: reduceMotion ? 0 : (drift ? -28 : 20), y: reduceMotion ? 0 : (drift ? -12 : 10))
