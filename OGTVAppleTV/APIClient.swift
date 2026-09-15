@@ -1,0 +1,956 @@
+import Foundation
+
+private struct CatalogQuery: Equatable {
+    var bestRated = false
+    var minimumRating: Double?
+    var year: Int?
+    var genre: String?
+}
+
+@MainActor
+final class APIClient: ObservableObject {
+    @Published private(set) var home: HomeResponse?
+    @Published private(set) var recommendationItems: [MediaItem] = []
+    @Published private(set) var episodeItems: [MediaItem] = []
+    @Published private(set) var feedLoading = false
+    @Published private(set) var feedMessage: String?
+    @Published private(set) var loading = false
+    @Published private(set) var error: String?
+    @Published private(set) var databaseTotals = DatabaseTotals(movies: 0, tvShows: 0)
+    @Published private(set) var movieItems: [MediaItem] = []
+    @Published private(set) var tvItems: [MediaItem] = []
+    @Published private(set) var previouslyWatchedItems: [MediaItem] = []
+    @Published private(set) var latestWatchEntry: MediaItem?
+    @Published private(set) var resumeWatchingItem: MediaItem?
+    @Published private(set) var loadingMoreCatalogKinds = Set<String>()
+    private var baseURL = URL(string: "http://192.168.0.11:47832")!
+    private let serviceDiscovery = OGTVServiceDiscovery()
+    private var catalogByKey: [String: MediaItem] = [:]
+    private var titleByKey: [String: MediaItem] = [:]
+    private var refreshingLibrary = false
+    private var activeRecommendationFeed = "popular"
+    private var activeEpisodeFeed = "new"
+    private var catalogOffsets: [String: Int] = [:]
+    private var catalogQueries: [String: CatalogQuery] = [:]
+    private var catalogTotals: [String: Int] = [:]
+    private var exhaustedCatalogKinds = Set<String>()
+    private var pendingWatchProgress: [String: WatchProgress] = [:]
+    private var watchSaveInFlight = Set<String>()
+    private let requestTimeout: TimeInterval = 15
+    private let hiddenHistoryKey = "hiddenPreviouslyWatchedContentKeys"
+    private let recoverableConnectionCodes: Set<Int> = [
+        NSURLErrorCannotConnectToHost,
+        NSURLErrorNetworkConnectionLost,
+        NSURLErrorNotConnectedToInternet
+    ]
+
+    private func endpoint(_ components: String...) -> URL {
+        components.reduce(baseURL) { url, component in
+            url.appendingPathComponent(component)
+        }
+    }
+
+    func artworkURL(_ rawURL: String) -> URL? {
+        guard let remoteURL = URL(string: rawURL), !rawURL.isEmpty else { return nil }
+        guard remoteURL.host?.lowercased() == "img.xcdn.to" else { return remoteURL }
+        // xcdn mirrors TMDB's /t/p/{size}/{file} paths but may serve WebP
+        // bytes under a .jpg URL. tvOS cannot reliably decode that mismatch.
+        // The same poster file is available from TMDB as an actual JPEG.
+        let filename = remoteURL.lastPathComponent
+        guard !filename.isEmpty else { return remoteURL }
+        return URL(string: "https://image.tmdb.org/t/p/w780/\(filename)")
+    }
+
+    func loadHome() async {
+        guard !loading else { return }
+        loading = true; error = nil
+        home = nil
+        recommendationItems = []
+        episodeItems = []
+        previouslyWatchedItems = []
+        latestWatchEntry = nil
+        resumeWatchingItem = nil
+        activeRecommendationFeed = "popular"
+        activeEpisodeFeed = "new"
+        defer { loading = false }
+        do {
+            if let discoveredURL = await serviceDiscovery.discover() {
+                baseURL = discoveredURL
+            }
+            var request = URLRequest(url: endpoint("api", "home"))
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+            let snapshot = try JSONDecoder().decode(HomeResponse.self, from: data)
+            async let movies = fetchCatalog(kind: "movie")
+            async let tvShows = fetchCatalog(kind: "tv")
+            let movieCatalog = try await movies
+            let tvCatalog = try await tvShows
+            let databaseCards = movieCatalog.items + tvCatalog.items
+            databaseTotals = (try? await fetchDatabaseTotals())
+                ?? DatabaseTotals(movies: movieCatalog.total, tvShows: tvCatalog.total)
+            catalogByKey = Dictionary(uniqueKeysWithValues: databaseCards.map { ($0.contentKey, $0) })
+            let hydrated = try await hydrateHome(snapshot)
+            movieItems = movieCatalog.items
+            tvItems = tvCatalog.items
+            recommendationItems = hydrated.sections["recommendation"] ?? []
+            episodeItems = hydrated.sections["episode"] ?? []
+            previouslyWatchedItems = await fetchPreviouslyWatched()
+            home = hydrated
+        } catch { self.error = error.localizedDescription }
+    }
+
+    /// Quiet periodic refresh used while the app is open. Existing content is
+    /// retained if the Windows service is temporarily unavailable.
+    func refreshLibrary() async {
+        guard !loading, !refreshingLibrary else { return }
+        refreshingLibrary = true
+        defer { refreshingLibrary = false }
+        do {
+            async let movies = fetchCatalog(kind: "movie")
+            async let shows = fetchCatalog(kind: "tv")
+            let movieCatalog = try await movies
+            let showCatalog = try await shows
+            let cards = movieCatalog.items + showCatalog.items
+            movieItems = movieCatalog.items
+            tvItems = showCatalog.items
+            catalogByKey = Dictionary(uniqueKeysWithValues: cards.map { ($0.contentKey, $0) })
+            databaseTotals = (try? await fetchDatabaseTotals())
+                ?? DatabaseTotals(movies: movieCatalog.total, tvShows: showCatalog.total)
+            previouslyWatchedItems = await fetchPreviouslyWatched()
+        } catch {
+            // A periodic failure must not erase or replace the visible library.
+        }
+    }
+
+    /// Converts episode history into parent-series cards while retaining
+    /// movie cards and the server's most-recently-played ordering.
+    private func fetchPreviouslyWatched() async -> [MediaItem] {
+        do {
+            var request = URLRequest(url: endpoint("api", "history", "titles"))
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+            let history = try JSONDecoder().decode(SnapshotFeed.self, from: data).items
+            var seen = Set<String>()
+            var titles: [MediaItem] = []
+            var firstResumeEntry: MediaItem?
+            var firstResumeTitle: MediaItem?
+            let hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+            for entry in history {
+                let titleKey = entry.parentContentKey ?? entry.contentKey
+                guard entry.historyCompleted || entry.positionSeconds > 0 else { continue }
+                guard !hidden.contains(titleKey) else { continue }
+                guard seen.insert(titleKey).inserted else { continue }
+                let resolvedTitle: MediaItem
+                if let catalogTitle = catalogByKey[titleKey] {
+                    resolvedTitle = catalogTitle
+                } else if let title = try? await loadTitle(titleKey) {
+                    resolvedTitle = title
+                } else {
+                    continue
+                }
+                titles.append(resolvedTitle)
+
+                // A completed movie belongs in viewing history, but it is no
+                // longer something the hero should offer to resume. Completed
+                // TV episodes remain eligible because resumeFromHero advances
+                // them to the next available episode.
+                let isCompletedMovie = resolvedTitle.kind == "movie" && entry.historyCompleted
+                if firstResumeEntry == nil, !isCompletedMovie {
+                    firstResumeEntry = entry
+                    firstResumeTitle = resolvedTitle
+                }
+                if titles.count == 24 { break }
+            }
+            latestWatchEntry = firstResumeEntry
+            resumeWatchingItem = firstResumeTitle
+            return titles
+        } catch {
+            // History is optional and must not block the main home snapshot.
+            latestWatchEntry = nil
+            resumeWatchingItem = nil
+            return []
+        }
+    }
+
+    func hidePreviouslyWatched(_ item: MediaItem) {
+        let titleKey = item.parentContentKey ?? item.contentKey
+        var hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+        hidden.insert(titleKey)
+        UserDefaults.standard.set(Array(hidden).sorted(), forKey: hiddenHistoryKey)
+        previouslyWatchedItems.removeAll { ($0.parentContentKey ?? $0.contentKey) == titleKey }
+        Task { previouslyWatchedItems = await fetchPreviouslyWatched() }
+    }
+
+    func loadRecommendationSnapshot(_ feed: String) async {
+        activeRecommendationFeed = feed
+        feedLoading = true
+        feedMessage = nil
+        defer { feedLoading = false }
+        do {
+            let fetched = ordered(try await fetchFeed(components: ["api", "provider", "home", feed]))
+            guard !fetched.isEmpty else { throw URLError(.zeroByteResource) }
+            recommendationItems = try await resolveSnapshotOrder(fetched)
+        } catch {
+            recommendationItems = []
+            feedMessage = "DATABASE LOAD FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshHomeSnapshot(_ feed: String) async {
+        activeRecommendationFeed = feed
+        feedLoading = true
+        feedMessage = nil
+        defer { feedLoading = false }
+        do {
+            var request = URLRequest(url: endpoint("api", "home", "refresh"))
+            request.httpMethod = "POST"
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+
+            let fetched = ordered(try await fetchFeed(components: ["api", "provider", "home", feed]))
+            guard !fetched.isEmpty else { throw URLError(.zeroByteResource) }
+            recommendationItems = try await resolveSnapshotOrder(fetched)
+        } catch {
+            feedMessage = "SNAPSHOT REFRESH FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshAllHomeSnapshots() async {
+        guard !feedLoading else { return }
+        feedLoading = true
+        feedMessage = nil
+        defer { feedLoading = false }
+        do {
+            var request = URLRequest(url: endpoint("api", "home", "refresh"))
+            request.httpMethod = "POST"
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+
+            let recommendationFeed = activeRecommendationFeed
+            let episodeFeed = activeEpisodeFeed
+            async let recommendations = fetchFeed(components: ["api", "provider", "home", recommendationFeed])
+            async let episodes = fetchFeed(components: ["api", "home", "episodes", episodeFeed])
+            let recommendationSnapshot = ordered(try await recommendations)
+            let episodeSnapshot = ordered(try await episodes)
+            if !recommendationSnapshot.isEmpty {
+                recommendationItems = try await resolveSnapshotOrder(recommendationSnapshot)
+            }
+            if !episodeSnapshot.isEmpty {
+                episodeItems = try await resolveSnapshotOrder(episodeSnapshot)
+            }
+            await refreshLibrary()
+        } catch {
+            feedMessage = "HOME REFRESH FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    func loadEpisodeSnapshot(_ feed: String) async {
+        activeEpisodeFeed = feed
+        feedLoading = true
+        feedMessage = nil
+        defer { feedLoading = false }
+        do {
+            let fetched = ordered(try await fetchFeed(components: ["api", "home", "episodes", feed]))
+            guard !fetched.isEmpty else { throw URLError(.zeroByteResource) }
+            episodeItems = try await resolveSnapshotOrder(fetched)
+        } catch {
+            episodeItems = []
+            feedMessage = "DATABASE LOAD FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    private func fetchFeed(components: [String]) async throws -> [MediaItem] {
+        var request = URLRequest(url: components.reduce(baseURL) { $0.appendingPathComponent($1) })
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(SnapshotFeed.self, from: data).items
+    }
+
+    private func fetchCatalog(kind: String) async throws -> (items: [MediaItem], total: Int) {
+        let query = CatalogQuery()
+        catalogQueries[kind] = query
+        let page = try await fetchCatalogPage(kind: kind, offset: 0, query: query)
+        let items = page.items.filter(\.isDisplayableDatabaseEntry)
+        let next = page.nextOffset ?? page.items.count
+        catalogOffsets[kind] = next
+        catalogTotals[kind] = page.total ?? items.count
+        if page.items.isEmpty || page.total.map({ next >= $0 }) == true {
+            exhaustedCatalogKinds.insert(kind)
+        } else {
+            exhaustedCatalogKinds.remove(kind)
+        }
+        return (items, max(page.total ?? items.count, items.count))
+    }
+
+    private func fetchCatalogPage(kind: String, offset: Int, query: CatalogQuery) async throws -> CatalogPage {
+        var components = URLComponents(url: endpoint("api", "catalog"), resolvingAgainstBaseURL: false)!
+        var queryItems = [
+            URLQueryItem(name: "kind", value: kind),
+            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "sort", value: query.bestRated ? "rating" : "default")
+        ]
+        if let minimumRating = query.minimumRating {
+            queryItems.append(URLQueryItem(name: "min_rating", value: String(minimumRating)))
+        }
+        if let year = query.year {
+            queryItems.append(URLQueryItem(name: "year", value: String(year)))
+        }
+        if let genre = query.genre, !genre.isEmpty {
+            queryItems.append(URLQueryItem(name: "genre", value: genre))
+        }
+        components.queryItems = queryItems
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(CatalogPage.self, from: data)
+    }
+
+    func loadMoreCatalog(kind: String) async {
+        guard !loadingMoreCatalogKinds.contains(kind), !exhaustedCatalogKinds.contains(kind) else { return }
+        loadingMoreCatalogKinds.insert(kind)
+        defer { loadingMoreCatalogKinds.remove(kind) }
+        do {
+            let query = catalogQueries[kind] ?? CatalogQuery()
+            let offset = catalogOffsets[kind] ?? 0
+            let page = try await fetchCatalogPage(kind: kind, offset: offset, query: query)
+            guard catalogQueries[kind] == query else { return }
+            let current = kind == "movie" ? movieItems : tvItems
+            var seen = Set(current.map(\.contentKey))
+            let additions = page.items.filter {
+                seen.insert($0.contentKey).inserted && $0.isDisplayableDatabaseEntry
+            }
+            let merged = current + additions
+            if kind == "movie" { movieItems = merged } else { tvItems = merged }
+            for item in additions { catalogByKey[item.contentKey] = item }
+            let next = page.nextOffset ?? (offset + page.items.count)
+            catalogOffsets[kind] = next
+            catalogTotals[kind] = page.total ?? merged.count
+            if page.items.isEmpty || additions.isEmpty || page.total.map({ next >= $0 }) == true {
+                exhaustedCatalogKinds.insert(kind)
+            }
+        } catch {
+            feedMessage = "CATALOG LOAD FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    func canLoadMoreCatalog(kind: String) -> Bool {
+        !exhaustedCatalogKinds.contains(kind)
+    }
+
+    func catalogTotal(kind: String) -> Int {
+        catalogTotals[kind] ?? (kind == "movie" ? movieItems.count : tvItems.count)
+    }
+
+    func applyCatalogQuery(
+        kind: String,
+        bestRated: Bool,
+        minimumRating: Double?,
+        year: Int?,
+        genre: String?
+    ) async {
+        let query = CatalogQuery(
+            bestRated: bestRated,
+            minimumRating: minimumRating,
+            year: year,
+            genre: genre
+        )
+        catalogQueries[kind] = query
+        loadingMoreCatalogKinds.insert(kind)
+        defer { loadingMoreCatalogKinds.remove(kind) }
+        do {
+            let page = try await fetchCatalogPage(kind: kind, offset: 0, query: query)
+            guard catalogQueries[kind] == query else { return }
+            let replacement = page.items.filter(\.isDisplayableDatabaseEntry)
+            if kind == "movie" { movieItems = replacement } else { tvItems = replacement }
+            for item in replacement { catalogByKey[item.contentKey] = item }
+            let next = page.nextOffset ?? page.items.count
+            catalogOffsets[kind] = next
+            catalogTotals[kind] = page.total ?? replacement.count
+            if page.items.isEmpty || page.total.map({ next >= $0 }) == true {
+                exhaustedCatalogKinds.insert(kind)
+            } else {
+                exhaustedCatalogKinds.remove(kind)
+            }
+        } catch {
+            guard catalogQueries[kind] == query else { return }
+            feedMessage = "CATALOG FILTER FAILED: \(error.localizedDescription)"
+        }
+    }
+
+    func promoteImportedTitle(_ title: MediaItem) {
+        catalogByKey[title.contentKey] = title
+        titleByKey[title.contentKey] = title
+        if title.kind == "tv" {
+            tvItems.removeAll { $0.contentKey == title.contentKey }
+            tvItems.insert(title, at: 0)
+        } else {
+            movieItems.removeAll { $0.contentKey == title.contentKey }
+            movieItems.insert(title, at: 0)
+        }
+    }
+
+    private func fetchDatabaseTotals() async throws -> DatabaseTotals {
+        var request = URLRequest(url: endpoint("api", "database", "totals"))
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(DatabaseTotals.self, from: data)
+    }
+
+    func loadTitle(_ contentKey: String, refresh: Bool = false) async throws -> MediaItem {
+        if !refresh, let cached = titleByKey[contentKey] { return cached }
+        return try await loadFreshTitle(contentKey)
+    }
+
+    private func loadFreshTitle(_ contentKey: String) async throws -> MediaItem {
+        var request = URLRequest(url: endpoint("api", "title", contentKey))
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        let title = try JSONDecoder().decode(MediaItem.self, from: data)
+        titleByKey[contentKey] = title
+        return title
+    }
+
+    func loadMovieCollection(_ contentKey: String) async throws -> MovieCollectionResponse {
+        var request = URLRequest(url: endpoint("api", "title", contentKey, "collection"))
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(MovieCollectionResponse.self, from: data)
+    }
+
+    func loadTitleGroups(_ contentKey: String, sort: String) async throws -> TitleGroupsResponse {
+        var components = URLComponents(url: endpoint("api", "title", contentKey, "groups"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "sort", value: sort)]
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: url)
+        return try JSONDecoder().decode(TitleGroupsResponse.self, from: data)
+    }
+
+    func loadCollections() async throws -> [MovieGroup] {
+        var request = URLRequest(url: endpoint("api", "collections"))
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(CollectionsResponse.self, from: data).collections
+    }
+
+
+    func loadPlayback(_ contentKey: String) async throws -> PlaybackResponse {
+        var request = URLRequest(url: endpoint("api", "playback", contentKey))
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(PlaybackResponse.self, from: data)
+    }
+
+    func searchProvider(_ query: String) async throws -> ProviderSearchResponse {
+        var components = URLComponents(url: endpoint("api", "provider", "search"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: url)
+        return try JSONDecoder().decode(ProviderSearchResponse.self, from: data)
+    }
+
+    func searchDatabase(_ query: String) async throws -> DatabaseSearchResponse {
+        var components = URLComponents(url: endpoint("api", "search"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: url)
+        // /api/search is the authoritative database-only endpoint. Its title
+        // rows do not always repeat catalog readiness fields.
+        return try JSONDecoder().decode(DatabaseSearchResponse.self, from: data)
+    }
+
+    func importProviderTitle(
+        _ contentKey: String,
+        expectedTitle: String? = nil,
+        progress: @escaping (_ percent: Double, _ status: String, _ message: String?) -> Void = { _, _, _ in }
+    ) async throws -> MediaItem {
+        let importURL = endpoint("api", "provider", "import")
+        var request = URLRequest(url: importURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["content_key": contentKey])
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: importURL)
+        let started = try JSONDecoder().decode(ProviderImportResponse.self, from: data)
+        let startedStatus = normalizedImportStatus(started.status ?? "")
+        if ["ready", "complete", "completed", "success"].contains(startedStatus) {
+            progress(90, "finalizing", "Finalizing title…")
+            return try await awaitCompletedTitle(started.contentKey ?? contentKey, expectedTitle: expectedTitle)
+        }
+        guard let jobID = started.jobID else {
+            throw NSError(domain: "OGTVProviderImport", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Import response was neither ready nor assigned a job id."
+            ])
+        }
+
+        progress(5, started.status ?? "importing", started.status)
+        for _ in 0..<30 {
+            let jobURL = endpoint("api", "provider", "import", jobID)
+            var jobRequest = URLRequest(url: jobURL)
+            jobRequest.timeoutInterval = requestTimeout
+            jobRequest.cachePolicy = .reloadIgnoringLocalCacheData
+            let (jobData, jobResponse) = try await perform(jobRequest)
+            try validate(jobResponse, data: jobData, url: jobURL)
+            let job = try JSONDecoder().decode(ProviderImportJob.self, from: jobData)
+            let normalizedStatus = normalizedImportStatus(job.status)
+            let phasePercent: Double? = switch normalizedStatus {
+            case "queued": 5
+            case "scraping", "scrapingprovider", "providerpass", "provider", "importing": 20
+            case "enriching", "enrichingtmdb", "tmdb", "metadata": 70
+            case "ready", "complete", "completed", "success": 100
+            default: nil
+            }
+            let rawPercent = job.progressPercent ?? phasePercent ?? 5
+            let normalizedPercent = rawPercent > 0 && rawPercent < 1 ? rawPercent * 100 : rawPercent
+            let reportedPercent = min(max(normalizedPercent, 0), 100)
+            let displayedPercent = ["ready", "complete", "completed", "success"].contains(normalizedStatus)
+                ? min(reportedPercent, 90)
+                : min(reportedPercent, 89)
+            progress(displayedPercent, job.status, job.message)
+            switch normalizedStatus {
+            case "ready", "complete", "completed", "success":
+                progress(92, "finalizing", "Finalizing title…")
+                let key = job.contentKey ?? contentKey
+                return try await awaitCompletedTitle(key, expectedTitle: expectedTitle, progress: progress)
+            case "failed", "error", "cancelled", "canceled":
+                throw NSError(domain: "OGTVProviderImport", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: job.error ?? job.message ?? "Provider import failed."
+                ])
+            default:
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        throw NSError(domain: "OGTVProviderImport", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Provider import timed out before the title became ready."
+        ])
+    }
+
+    /// Collection-card import flow. The provider result key is posted, the
+    /// returned job is polled to a terminal state, and callers then refresh
+    /// `/api/collections` as the source of truth.
+    func importCollectionCard(
+        providerContentKey: String,
+        progress: @escaping (_ percent: Double, _ status: String, _ message: String?) -> Void
+    ) async throws {
+        let importURL = endpoint("api", "provider", "import")
+        var request = URLRequest(url: importURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["content_key": providerContentKey])
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: importURL)
+        let started = try JSONDecoder().decode(ProviderImportResponse.self, from: data)
+        let initialStatus = normalizedImportStatus(started.status ?? "")
+        if ["ready", "complete", "completed", "success"].contains(initialStatus) {
+            progress(100, started.status ?? "ready", "Ready")
+            return
+        }
+        guard let jobID = started.jobID else {
+            throw NSError(domain: "OGTVProviderImport", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Provider import did not return a job id."
+            ])
+        }
+        for _ in 0..<60 {
+            let jobURL = endpoint("api", "provider", "import", jobID)
+            var jobRequest = URLRequest(url: jobURL)
+            jobRequest.timeoutInterval = requestTimeout
+            jobRequest.cachePolicy = .reloadIgnoringLocalCacheData
+            let (jobData, jobResponse) = try await perform(jobRequest)
+            try validate(jobResponse, data: jobData, url: jobURL)
+            let job = try JSONDecoder().decode(ProviderImportJob.self, from: jobData)
+            let state = normalizedImportStatus(job.status)
+            let percent = job.progressPercent ?? (state == "ready" ? 100 : 10)
+            progress(percent > 0 && percent < 1 ? percent * 100 : percent, job.status, job.message)
+            if ["ready", "complete", "completed", "success"].contains(state) { return }
+            if ["failed", "error", "cancelled", "canceled"].contains(state) {
+                throw NSError(domain: "OGTVProviderImport", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: job.error ?? job.message ?? "Provider import failed."
+                ])
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw NSError(domain: "OGTVProviderImport", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Provider import timed out."
+        ])
+    }
+
+    private func normalizedImportStatus(_ status: String) -> String {
+        status.lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    private func awaitCompletedTitle(
+        _ key: String,
+        expectedTitle: String? = nil,
+        progress: @escaping (_ percent: Double, _ status: String, _ message: String?) -> Void = { _, _, _ in }
+    ) async throws -> MediaItem {
+        titleByKey[key] = nil
+        for _ in 0..<30 {
+            do {
+                let title = try await loadFreshTitle(key)
+                if title.playable,
+                   !title.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   title.title.caseInsensitiveCompare("Untitled") != .orderedSame,
+                   !title.poster.isEmpty || !title.backdrop.isEmpty {
+                    progress(100, "ready", "Ready")
+                    return title
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Provider keys often change to a database key during import.
+                // Resolve the completed row by its exact title instead of
+                // waiting only on the stale provider key.
+            }
+            if let expectedTitle,
+               let search = try? await searchDatabase(expectedTitle),
+               let match = search.results.first(where: {
+                   $0.title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                       .trimmingCharacters(in: .whitespacesAndNewlines)
+                   == expectedTitle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                       .trimmingCharacters(in: .whitespacesAndNewlines)
+               }),
+               let completed = try? await loadFreshTitle(match.contentKey),
+               completed.playable,
+               (!completed.poster.isEmpty || !completed.backdrop.isEmpty) {
+                progress(100, "ready", "Ready")
+                return completed
+            }
+            progress(95, "finalizing", "Locating completed database title…")
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw NSError(domain: "OGTVProviderImport", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "The import finished, but the completed title did not become available."
+        ])
+    }
+
+    func loadWatchProgress(_ contentKey: String) async throws -> WatchProgress? {
+        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 404 { return nil }
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode(WatchProgress.self, from: data)
+    }
+
+    func loadWatchHistory(for parentContentKey: String) async throws -> [WatchHistoryEntry] {
+        var request = URLRequest(url: endpoint("api", "history"))
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+        return try JSONDecoder().decode([WatchHistoryEntry].self, from: data)
+            .filter { $0.contentKey == parentContentKey }
+    }
+
+    func saveWatchProgress(_ contentKey: String, position: Double, duration: Double) async {
+        guard position.isFinite, duration.isFinite, duration > 0 else { return }
+        pendingWatchProgress[contentKey] = WatchProgress(
+            positionSeconds: max(0, position),
+            durationSeconds: max(0, duration)
+        )
+
+        // Only one writer may update a title at once. Periodic checkpoints can
+        // otherwise finish out of order and let an older position overwrite the
+        // final checkpoint made when the player closes.
+        guard watchSaveInFlight.insert(contentKey).inserted else { return }
+        defer { watchSaveInFlight.remove(contentKey) }
+
+        var saved = false
+        while let progress = pendingWatchProgress.removeValue(forKey: contentKey) {
+            do {
+                try await postWatchProgress(contentKey, progress: progress)
+                saved = true
+                feedMessage = nil
+            } catch {
+                // Keep the newest unsaved checkpoint. The next periodic, pause,
+                // close, or background save will retry it automatically.
+                if pendingWatchProgress[contentKey] == nil {
+                    pendingWatchProgress[contentKey] = progress
+                }
+                feedMessage = "WATCH HISTORY SAVE FAILED: \(error.localizedDescription)"
+                break
+            }
+        }
+
+        guard saved else { return }
+        restoreHistoryVisibility(for: contentKey)
+        previouslyWatchedItems = await fetchPreviouslyWatched()
+    }
+
+    private func postWatchProgress(_ contentKey: String, progress: WatchProgress) async throws {
+        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(progress)
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+    }
+
+    private func restoreHistoryVisibility(for contentKey: String) {
+        let parts = contentKey.split(separator: ":", omittingEmptySubsequences: false)
+        let parentKey: String
+        if parts.count >= 2, parts.first == "tv" {
+            parentKey = parts.prefix(2).joined(separator: ":")
+        } else {
+            parentKey = contentKey
+        }
+        var hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+        if hidden.remove(parentKey) != nil {
+            UserDefaults.standard.set(Array(hidden).sorted(), forKey: hiddenHistoryKey)
+        }
+    }
+
+    func setWatched(_ contentKey: String, watched: Bool) async throws {
+        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            WatchProgress(
+                positionSeconds: watched ? 1 : 0,
+                durationSeconds: 1
+            )
+        )
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: request.url!)
+    }
+
+    func reportMaintenanceIssue(_ contentKey: String, issue: String) async {
+        guard ["playback", "subtitle", "artwork", "metadata"].contains(issue) else { return }
+        do {
+            var request = URLRequest(url: endpoint("api", "maintenance", "report"))
+            request.httpMethod = "POST"
+            request.timeoutInterval = 15
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "scope_key": contentKey,
+                "issue": issue
+            ])
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+            feedMessage = "\(issue.uppercased()) REPORT SENT TO CATALOG MAINTAINER"
+        } catch {
+            feedMessage = "COULD NOT REPORT \(issue.uppercased()): \(error.localizedDescription)"
+        }
+    }
+
+    func reportTitleError(_ error: Error) {
+        feedMessage = "TITLE LOAD FAILED: \(error.localizedDescription)"
+    }
+
+    private func hydrateHome(_ snapshot: HomeResponse) async throws -> HomeResponse {
+        var hydratedSections = snapshot.sections
+        for name in ["recommendation", "episode", "tv", "movie"] {
+            guard let source = snapshot.sections[name] else { continue }
+            let visible = Array(ordered(source).prefix(24))
+            let hydratedVisible = try await resolveSnapshotOrder(visible)
+            hydratedSections[name] = hydratedVisible + source.dropFirst(visible.count)
+        }
+        return HomeResponse(lastRefreshAt: snapshot.lastRefreshAt, sections: hydratedSections)
+    }
+
+    private func resolveSnapshotOrder(_ orderedSnapshot: [MediaItem]) async throws -> [MediaItem] {
+        var resolved: [MediaItem] = []
+        var missingKeys: [String] = []
+        for snapshotItem in orderedSnapshot {
+            if let databaseItem = catalogItem(matching: snapshotItem) {
+                resolved.append(databaseItem)
+            } else if snapshotItem.contentKey.contains(":s") {
+                do {
+                    resolved.append(try await resolveEpisode(snapshotItem))
+                } catch {
+                    missingKeys.append(snapshotItem.contentKey)
+                }
+            } else {
+                // Provider snapshots can contain valid title keys that have
+                // not appeared in the paged catalog yet. Resolve those keys
+                // through the authoritative title endpoint without changing
+                // the snapshot sequence.
+                do {
+                    resolved.append(try await loadTitle(snapshotItem.contentKey))
+                } catch {
+                    missingKeys.append(snapshotItem.contentKey)
+                }
+            }
+        }
+        guard !resolved.isEmpty || orderedSnapshot.isEmpty else {
+            throw NSError(
+                domain: "OGTVDatabase",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "The snapshot keys could not be resolved against the current catalog."]
+            )
+        }
+        if !missingKeys.isEmpty {
+            feedMessage = "Skipped \(missingKeys.count) snapshot entries whose keys could not be resolved."
+        }
+        return resolved
+    }
+
+    private func catalogItem(matching snapshotItem: MediaItem) -> MediaItem? {
+        if let exact = catalogByKey[snapshotItem.contentKey] { return exact }
+        let normalizedSnapshotKey = normalizedTitleKey(snapshotItem.contentKey)
+        if let keyMatch = catalogByKey.values.first(where: {
+            normalizedTitleKey($0.contentKey) == normalizedSnapshotKey
+        }) {
+            return keyMatch
+        }
+        let normalizedTitle = snapshotItem.title.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: .current
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        return catalogByKey.values.first {
+            $0.kind == snapshotItem.kind
+                && $0.title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                    .trimmingCharacters(in: .whitespacesAndNewlines) == normalizedTitle
+                && (snapshotItem.year == nil || $0.year == snapshotItem.year)
+        }
+    }
+
+    private func normalizedTitleKey(_ key: String) -> String {
+        let parts = key.lowercased().split(separator: ":").map(String.init)
+        if parts.count == 3, parts[0] == "tmdb", ["movie", "tv"].contains(parts[1]) {
+            return "\(parts[1]):\(parts[2])"
+        }
+        return key.lowercased()
+    }
+
+    private func resolveEpisode(_ snapshotItem: MediaItem) async throws -> MediaItem {
+        let parts = snapshotItem.contentKey.split(separator: ":").map(String.init)
+        guard parts.count >= 4,
+              parts[0] == "tv",
+              let season = Int(parts[2].dropFirst()),
+              let episode = Int(parts[3].dropFirst()) else {
+            throw NSError(
+                domain: "OGTVDatabase",
+                code: 422,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid episode key \(snapshotItem.contentKey)"]
+            )
+        }
+        let parentKey = "tv:\(parts[1])"
+        let parent = try await loadTitle(parentKey)
+        guard let record = parent.metadata.episodes.first(where: {
+            $0.season == season && $0.episode == episode
+        }) else {
+            throw NSError(
+                domain: "OGTVDatabase",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Database episode missing for \(snapshotItem.contentKey)"]
+            )
+        }
+        return MediaItem(episode: record, parent: parent, contentKey: snapshotItem.contentKey, position: snapshotItem.position)
+    }
+
+    private func ordered(_ items: [MediaItem]) -> [MediaItem] {
+        items.enumerated().sorted {
+            ($0.element.position, $0.offset) < ($1.element.position, $1.offset)
+        }.map(\.element)
+    }
+
+    private func perform(_ originalRequest: URLRequest) async throws -> (Data, URLResponse) {
+        var request = originalRequest
+        request.timeoutInterval = min(max(request.timeoutInterval, 10), requestTimeout)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch {
+            guard isRecoverableConnectionError(error) else { throw error }
+            try Task.checkCancellation()
+            await probeHealth()
+            try Task.checkCancellation()
+
+            // The Windows service may have restarted underneath a pooled TCP
+            // connection. Retry exactly once without any pooled session state.
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = requestTimeout
+            configuration.timeoutIntervalForResource = requestTimeout
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.urlCache = nil
+            let retrySession = URLSession(configuration: configuration)
+            defer { retrySession.finishTasksAndInvalidate() }
+            return try await retrySession.data(for: request)
+        }
+    }
+
+    private func probeHealth() async {
+        var healthRequest = URLRequest(url: endpoint("api", "health"))
+        healthRequest.timeoutInterval = 10
+        healthRequest.cachePolicy = .reloadIgnoringLocalCacheData
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 10
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        _ = try? await session.data(for: healthRequest)
+    }
+
+    private func isRecoverableConnectionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain, recoverableConnectionCodes.contains(nsError.code) { return true }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSURLErrorDomain,
+           recoverableConnectionCodes.contains(underlying.code) { return true }
+        return false
+    }
+
+    private func validate(_ response: URLResponse, data: Data, url: URL) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "OGTVAPI", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "No HTTP response from \(url.absoluteString)"
+            ])
+        }
+        guard 200..<300 ~= http.statusCode else {
+            let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let apiMessage = (payload?["message"] as? String)
+                ?? (payload?["error"] as? String)
+                ?? String(data: data, encoding: .utf8)
+            let detail = apiMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "OGTVAPI", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: detail?.isEmpty == false
+                    ? detail!
+                    : "HTTP \(http.statusCode) from \(url.absoluteString)"
+            ])
+        }
+    }
+}

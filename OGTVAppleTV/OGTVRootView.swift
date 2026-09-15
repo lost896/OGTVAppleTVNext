@@ -1,0 +1,186 @@
+import SwiftUI
+
+private enum OGTVDestination: Identifiable {
+    case title(MediaItem)
+    var id: String {
+        switch self { case .title(let item): return item.contentKey }
+    }
+}
+
+struct OGTVRootView: View {
+    @EnvironmentObject private var api: APIClient
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var destination: OGTVDestination?
+    @State private var selectedTab = 0
+    @State private var searchText = ""
+    @State private var showingSearch = false
+
+    var body: some View {
+        ZStack {
+            OGTVTheme.background.ignoresSafeArea()
+            switch selectedTab {
+            case 1: CatalogExperience(kind: "movie", open: { destination = .title($0) })
+            case 2: CatalogExperience(kind: "tv", open: { destination = .title($0) })
+            default: HomeExperience(open: { destination = .title($0) })
+            }
+            VStack {
+                Spacer()
+                bottomBar
+            }
+        }
+        .task { await api.loadHome() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await api.refreshLibrary() } }
+        }
+        .fullScreenCover(item: $destination) { destination in
+            switch destination {
+            case .title(let item): DetailExperience(item: item, close: { self.destination = nil })
+            }
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            tab("house.fill", "Home", 0)
+            tab("film", "Movies", 1)
+            tab("tv", "Series", 2)
+            Button { showingSearch = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+        }
+        .padding(14)
+        .ogtvGlass(cornerRadius: 24)
+        .padding(.horizontal, 52)
+        .padding(.bottom, 22)
+        .sheet(isPresented: $showingSearch) {
+            SearchExperience(open: { destination = .title($0); showingSearch = false })
+                .environmentObject(api)
+        }
+    }
+
+    private func tab(_ icon: String, _ title: String, _ index: Int) -> some View {
+        Button { selectedTab = index } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 18, weight: .bold))
+        }
+        .buttonStyle(OGTVFocusStyle(prominent: selectedTab == index))
+        .focusEffectDisabled()
+    }
+}
+
+private struct HomeExperience: View {
+    @EnvironmentObject private var api: APIClient
+    let open: (MediaItem) -> Void
+    @State private var heroIndex = 0
+
+    private var heroItem: MediaItem? { api.resumeWatchingItem ?? api.recommendationItems.first }
+    private var heroArt: [String] {
+        guard let item = heroItem else { return [] }
+        return [item.backdrop, item.poster] + item.metadata.backdrops + item.metadata.images
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            CinematicBackground(urls: heroArt, title: heroItem?.title ?? "OGTV")
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 38) {
+                    header
+                    hero
+                    if !api.previouslyWatchedItems.isEmpty { rail("CONTINUE WATCHING", api.previouslyWatchedItems) }
+                    rail("TRENDING NOW", api.recommendationItems)
+                    rail("RECENTLY ADDED", api.episodeItems)
+                    Spacer(minLength: 160)
+                }
+                .padding(.horizontal, 72)
+                .padding(.top, 42)
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("OGTV").font(.system(size: 18, weight: .black)).tracking(4).foregroundStyle(OGTVTheme.accent)
+                Text("Your world of film and television").font(.system(size: 25, weight: .semibold, design: .serif)).foregroundStyle(.white.opacity(0.9))
+            }
+            Spacer()
+            if api.databaseTotals.all > 0 {
+                Text("\(api.databaseTotals.all) TITLES").font(.system(size: 14, weight: .bold)).tracking(1.5).foregroundStyle(.white.opacity(0.58))
+            }
+            Button { Task { await api.loadHome() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+        }
+    }
+
+    private var hero: some View {
+        HStack(alignment: .bottom, spacing: 30) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(api.resumeWatchingItem == nil ? "FEATURED TONIGHT" : "CONTINUE WATCHING")
+                    .font(.system(size: 15, weight: .black)).tracking(2.8).foregroundStyle(OGTVTheme.accent)
+                Text(heroItem?.title ?? "Welcome to OGTV")
+                    .font(.system(size: 64, weight: .bold, design: .serif)).lineLimit(2)
+                if let item = heroItem {
+                    HStack(spacing: 10) {
+                        if let year = item.year { MetadataPill(text: String(year)) }
+                        if !item.genres.isEmpty { MetadataPill(text: item.genres) }
+                        if let rating = item.rating { MetadataPill(text: String(format: "★ %.1f", rating), tint: .yellow) }
+                    }
+                    Text(item.overview.isEmpty ? "Ready when you are." : item.overview)
+                        .font(.system(size: 21)).foregroundStyle(.white.opacity(0.78)).lineLimit(3).frame(maxWidth: 980, alignment: .leading)
+                    Button { open(item) } label: { Label(api.resumeWatchingItem == nil ? "Explore" : "Resume", systemImage: api.resumeWatchingItem == nil ? "info.circle" : "play.fill") }
+                        .font(.system(size: 21, weight: .bold)).buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                }
+            }
+            Spacer()
+        }
+        .frame(minHeight: 330, alignment: .bottom)
+    }
+
+    @ViewBuilder private func rail(_ title: String, _ items: [MediaItem]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                SectionHeading(eyebrow: "DISCOVER", title: title, trailing: "\(items.count) TITLES")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 22) {
+                        ForEach(items) { item in
+                            HomeCard(item: item, open: { open(item) })
+                        }
+                    }
+                    .padding(.vertical, 18)
+                }
+            }
+        }
+    }
+}
+
+private struct HomeCard: View {
+    @Environment(\.isFocused) private var focused
+    let item: MediaItem
+    let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 10) {
+                OGTVArtwork(url: item.poster, title: item.title)
+                    .frame(width: 215, height: 305)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(alignment: .bottom) {
+                        LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        if item.positionSeconds > 0, item.durationSeconds > 0 {
+                            ProgressView(value: min(item.positionSeconds / item.durationSeconds, 1))
+                                .tint(OGTVTheme.accent).padding(10)
+                        }
+                    }
+                Text(item.title).font(.system(size: 17, weight: .semibold)).lineLimit(1).frame(width: 215, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .scaleEffect(focused ? 1.06 : 1)
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent : .clear, lineWidth: 3).padding(-5))
+        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: focused)
+    }
+}

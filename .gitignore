@@ -1,0 +1,20 @@
+# macOS and Xcode user-specific state.
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Build products and local package caches.
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Local configuration and credentials.
+.env
+.env.*
+!.env.example
