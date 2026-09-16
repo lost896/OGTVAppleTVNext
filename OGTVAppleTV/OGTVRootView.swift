@@ -13,6 +13,7 @@ struct OGTVRootView: View {
     @State private var destination: OGTVDestination?
     @State private var selectedTab = 0
     @State private var showingSearch = false
+    @State private var showingSettings = false
 
     var body: some View {
         ZStack {
@@ -28,6 +29,19 @@ struct OGTVRootView: View {
             }
         }
         .task { await api.loadHome() }
+        .overlay {
+            if api.loading, api.home == nil {
+                VStack(spacing: 18) { ProgressView().tint(OGTVTheme.accent); Text("Opening your library").font(.system(size: 24, weight: .medium, design: .serif)) }
+                    .padding(36).ogtvGlass()
+            } else if let message = api.error, api.home == nil {
+                VStack(spacing: 20) {
+                    Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(OGTVTheme.accent)
+                    Text("Your library is taking a moment").font(.system(size: 28, weight: .semibold, design: .serif))
+                    Text(message).font(.system(size: 17)).foregroundStyle(OGTVTheme.textSecondary).frame(maxWidth: 600)
+                    Button("Try again") { Task { await api.loadHome() } }.buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                }.padding(40).ogtvGlass()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await api.refreshLibrary() } }
         }
@@ -47,6 +61,8 @@ struct OGTVRootView: View {
             Button { showingSearch = true } label: { Label("Search", systemImage: "magnifyingglass") }
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
+            Button { showingSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
         }
         .padding(14)
         .ogtvGlass(cornerRadius: 24)
@@ -56,6 +72,7 @@ struct OGTVRootView: View {
             SearchExperience(open: { destination = .title($0); showingSearch = false })
                 .environmentObject(api)
         }
+        .sheet(isPresented: $showingSettings) { ExperienceSettings() }
     }
 
     private func tab(_ icon: String, _ title: String, _ index: Int) -> some View {

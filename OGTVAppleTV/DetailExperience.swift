@@ -21,6 +21,8 @@ struct DetailExperience: View {
     @State private var loading = false
     @State private var error: String?
     @State private var resume: WatchProgress?
+    @State private var pendingNext: EpisodeRecord?
+    @State private var nextCountdown = 5
     @FocusState private var focused: String?
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
@@ -34,6 +36,7 @@ struct DetailExperience: View {
             CinematicBackground(urls: [content.backdrop] + content.metadata.backdrops + content.metadata.images, title: content.title)
             if content.kind == "tv" { seriesRoom } else { screeningRoom }
             if loading { VStack(spacing: 16) { ProgressView(); Text("Preparing your screening") }.padding(36).ogtvGlass() }
+            if let pendingNext { upNext(pendingNext) }
         }
         .task(id: item.contentKey) { await prepare() }
         .onExitCommand(perform: close)
@@ -47,7 +50,9 @@ struct DetailExperience: View {
                     onPlaybackEnded: nextEpisode).environmentObject(api).ignoresSafeArea()
             }
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .background, player != nil { stop(); close() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { pendingNext = nil; if player != nil { stop(); close() } }
+        }
         .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil } })) {
             if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
         }
@@ -243,7 +248,33 @@ struct DetailExperience: View {
         guard let activeEpisode, let index = episodes.firstIndex(where: { $0.id == activeEpisode.id }) else { stop(); return }
         watched.insert(activeEpisode.id)
         let next = episodes.dropFirst(index + 1).first(where: \.isPlaybackAvailable)
-        stop(); if let next { season = next.season; play(key(next), episode: next) }
+        stop(); pendingNext = next
+    }
+    private func upNext(_ episode: EpisodeRecord) -> some View {
+        HStack(spacing: 28) {
+            poster(episode.thumbnailURL, width: 300, height: 170)
+            VStack(alignment: .leading, spacing: 14) {
+                eyebrow("NEXT CHAPTER · \(nextCountdown)")
+                Text(episode.title).font(.system(size: 30, weight: .semibold, design: .serif))
+                Text("Season \(episode.season), Episode \(episode.episode)").foregroundStyle(OGTVTheme.textSecondary)
+                HStack(spacing: 14) {
+                    Button("Play now") { pendingNext = nil; season = episode.season; play(key(episode), episode: episode) }
+                        .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                    Button("Stay here") { pendingNext = nil }
+                        .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                }
+            }
+        }
+        .padding(32).ogtvGlass().shadow(radius: 30)
+        .task(id: episode.id) {
+            nextCountdown = 5
+            while nextCountdown > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard pendingNext?.id == episode.id, !Task.isCancelled else { return }
+                nextCountdown -= 1
+            }
+            pendingNext = nil; season = episode.season; play(key(episode), episode: episode)
+        }
     }
     private func mark(_ ep: EpisodeRecord, _ value: Bool) async {
         do { try await api.setWatched(key(ep), watched: value); withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { if value { watched.insert(ep.id); expanded.remove(ep.id) } else { watched.remove(ep.id) } } }

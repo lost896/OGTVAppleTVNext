@@ -95,3 +95,37 @@ struct SectionHeading: View {
         }
     }
 }
+
+struct ExperienceSettings: View {
+    @AppStorage("ogtv.background.motion") private var motion = true
+    @AppStorage("ogtv.background.interval") private var interval = 40.0
+    @AppStorage("ogtv.subtitles.enabled") private var captions = false
+
+    var body: some View {
+        ZStack {
+            OGTVTheme.background.ignoresSafeArea()
+            HStack(alignment: .top, spacing: 70) {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("MAKE IT YOURS").font(.system(size: 14, weight: .black)).tracking(3).foregroundStyle(OGTVTheme.accent)
+                    Text("Your cinema,\nyour pace.").font(.system(size: 54, weight: .medium, design: .serif))
+                    Text("A few thoughtful controls. Everything is remembered.").font(.system(size: 21)).foregroundStyle(OGTVTheme.textSecondary)
+                }.frame(width: 430, alignment: .leading)
+                VStack(alignment: .leading, spacing: 28) {
+                    Toggle("Gentle background pan and zoom", isOn: $motion)
+                    Toggle("Start playback with English subtitles", isOn: $captions)
+                    Text("Background changes").font(.system(size: 25, weight: .semibold))
+                    HStack(spacing: 14) {
+                        pace("Slow", 40)
+                        pace("Very slow", 60)
+                        pace("Quiet", 90)
+                    }
+                    Text("The system Reduce Motion setting is always respected.")
+                        .font(.system(size: 17)).foregroundStyle(OGTVTheme.textSecondary)
+                }.padding(32).ogtvGlass().frame(maxWidth: 760)
+            }.padding(80)
+        }
+    }
+    private func pace(_ title: String, _ value: Double) -> some View {
+        Button(title) { interval = value }.buttonStyle(OGTVFocusStyle(prominent: interval == value)).focusEffectDisabled()
+    }
+}

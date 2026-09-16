@@ -96,6 +96,8 @@ struct OGTVArtwork: View {
 
 struct CinematicBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("ogtv.background.motion") private var motionEnabled = true
+    @AppStorage("ogtv.background.interval") private var interval = 40.0
     let urls: [String]
     let title: String
     @State private var index = 0
@@ -112,8 +114,8 @@ struct CinematicBackground: View {
             if !usable.isEmpty {
                 let url = usable[index % usable.count]
                 OGTVArtwork(url: url, title: title)
-                    .scaleEffect(reduceMotion ? 1 : (drift ? 1.08 : 1.015))
-                    .offset(x: reduceMotion ? 0 : (drift ? -28 : 20), y: reduceMotion ? 0 : (drift ? -12 : 10))
+                    .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.015))
+                    .offset(x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20), y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10))
                     .animation(.easeInOut(duration: 22), value: drift)
                     .id(url)
                     .transition(.opacity.animation(.easeInOut(duration: 1.4)))
@@ -131,7 +133,7 @@ struct CinematicBackground: View {
             guard !usable.isEmpty else { return }
             while !Task.isCancelled {
                 withAnimation(.easeInOut(duration: 22)) { drift.toggle() }
-                try? await Task.sleep(for: .seconds(24))
+                try? await Task.sleep(for: .seconds(max(interval, 24)))
                 guard !Task.isCancelled, usable.count > 1 else { continue }
                 withAnimation(.easeInOut(duration: 1.4)) { index = (index + 1) % usable.count }
             }
