@@ -4,6 +4,9 @@ struct CatalogExperience: View {
     @EnvironmentObject private var api: APIClient
     let kind: String
     let open: (MediaItem) -> Void
+    var navigationFocus: FocusState<LibraryNavigationFocus?>.Binding
+    @Binding var lastFocusedCard: String?
+    let returnRequest: Int
     @State private var sortByRating = false
 
     private var items: [MediaItem] {
@@ -11,6 +14,7 @@ struct CatalogExperience: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 28) {
                 HStack(alignment: .bottom) {
@@ -22,6 +26,8 @@ struct CatalogExperience: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
                     ForEach(items) { item in
                         HomeCard(item: item, open: { open(item) })
+                            .id(item.contentKey)
+                            .focused(navigationFocus, equals: .card(item.contentKey))
                             .onAppear {
                                 // Prefetch roughly two rows before the end while
                                 // retaining stable card identities and remote focus.
@@ -39,6 +45,23 @@ struct CatalogExperience: View {
             }
             .padding(.horizontal, 72).padding(.top, 54)
         }
+        .onExitCommand {
+            navigationFocus.wrappedValue = .dock(kind == "movie" ? 1 : 2)
+        }
+        .onChange(of: navigationFocus.wrappedValue) { _, target in
+            if case .card(let key) = target { lastFocusedCard = key }
+        }
+        .onChange(of: returnRequest) { _, _ in
+            guard let key = lastFocusedCard.flatMap({ saved in
+                items.contains(where: { $0.contentKey == saved }) ? saved : nil
+            }) ?? items.first?.contentKey else { return }
+            // No anchor: only scroll if needed to make the saved card visible.
+            proxy.scrollTo(key)
+            Task { @MainActor in
+                await Task.yield()
+                navigationFocus.wrappedValue = .card(key)
+            }
+        }
         .contextMenu {
             Button(sortByRating ? "Default order" : "Best rated") {
                 sortByRating.toggle()
@@ -51,6 +74,7 @@ struct CatalogExperience: View {
                 sortByRating = false
                 Task { await api.applyCatalogQuery(kind: kind, bestRated: false, minimumRating: nil, year: nil, genre: nil) }
             }
+        }
         }
     }
 }

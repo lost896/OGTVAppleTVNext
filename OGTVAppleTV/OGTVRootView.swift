@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum LibraryNavigationFocus: Hashable {
+    case dock(Int)
+    case card(String)
+}
+
 private enum OGTVDestination: Identifiable {
     case title(MediaItem), resume(MediaItem)
     var id: String {
@@ -15,13 +20,21 @@ struct OGTVRootView: View {
     @State private var showingSearch = false
     @State private var showingSettings = false
     @State private var pendingSearchItem: MediaItem?
+    @State private var lastMovieCard: String?
+    @State private var lastSeriesCard: String?
+    @State private var returnToLibrary = 0
+    @FocusState private var navigationFocus: LibraryNavigationFocus?
 
     var body: some View {
         ZStack {
             OGTVTheme.background.ignoresSafeArea()
             switch selectedTab {
-            case 1: CatalogExperience(kind: "movie", open: { destination = .title($0) })
-            case 2: CatalogExperience(kind: "tv", open: { destination = .title($0) })
+            case 1:
+                CatalogExperience(kind: "movie", open: { destination = .title($0) },
+                    navigationFocus: $navigationFocus, lastFocusedCard: $lastMovieCard, returnRequest: returnToLibrary)
+            case 2:
+                CatalogExperience(kind: "tv", open: { destination = .title($0) },
+                    navigationFocus: $navigationFocus, lastFocusedCard: $lastSeriesCard, returnRequest: returnToLibrary)
             default: HomeExperience(open: { destination = .title($0) }, resume: { destination = .resume($0) })
             }
             VStack {
@@ -66,13 +79,20 @@ struct OGTVRootView: View {
             Button { showingSearch = true } label: { Label("Search", systemImage: "magnifyingglass") }
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
+                .focused($navigationFocus, equals: .dock(3))
             Button { showingSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                 .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                .focused($navigationFocus, equals: .dock(4))
         }
         .padding(14)
         .ogtvGlass(cornerRadius: 24)
         .padding(.horizontal, 52)
         .padding(.bottom, 22)
+        .onMoveCommand { direction in
+            if direction == .up, selectedTab == 1 || selectedTab == 2 {
+                returnToLibrary += 1
+            }
+        }
         .sheet(isPresented: $showingSearch, onDismiss: {
             if let item = pendingSearchItem { destination = .title(item); pendingSearchItem = nil }
         }) {
@@ -89,6 +109,7 @@ struct OGTVRootView: View {
         }
         .buttonStyle(OGTVFocusStyle(prominent: selectedTab == index))
         .focusEffectDisabled()
+        .focused($navigationFocus, equals: .dock(index))
     }
 }
 

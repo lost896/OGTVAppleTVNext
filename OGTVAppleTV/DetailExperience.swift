@@ -24,6 +24,8 @@ struct DetailExperience: View {
     @State private var resume: WatchProgress?
     @State private var pendingNext: EpisodeRecord?
     @State private var nextCountdown = 5
+    @State private var seasonTargetEpisode: String?
+    @State private var seasonFocusTask: Task<Void, Never>?
     @FocusState private var focused: String?
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
@@ -41,6 +43,7 @@ struct DetailExperience: View {
         }
         .task(id: item.contentKey) { await prepare() }
         .onExitCommand(perform: close)
+        .onDisappear { seasonFocusTask?.cancel() }
         .fullScreenCover(item: $openedMovie) { movie in DetailExperience(item: movie, close: { openedMovie = nil }).environmentObject(api) }
         .fullScreenCover(isPresented: Binding(get: { player != nil }, set: { if !$0 { stop() } })) {
             if let player {
@@ -100,6 +103,7 @@ struct DetailExperience: View {
                 Text(content.overview).font(.system(size: 19)).lineLimit(4).foregroundStyle(OGTVTheme.textSecondary)
                 seasonDeck
                 Text("Choose a season. Move down to episodes.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
+                Text("Left / Right on an episode switches seasons.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
                 Spacer()
             }.frame(width: 405)
             VStack(alignment: .leading, spacing: 20) {
@@ -109,6 +113,9 @@ struct DetailExperience: View {
                         LazyVStack(spacing: 14) { ForEach(visible) { ep in episodeRow(ep).id(ep.id) } }.padding(8)
                     }
                     .onChange(of: focused) { _, id in if let id, visible.contains(where: { $0.id == id }) { withAnimation(.easeInOut(duration: 0.28)) { proxy.scrollTo(id, anchor: .center) } } }
+                    .onChange(of: season) { _, _ in
+                        if let target = seasonTargetEpisode { proxy.scrollTo(target, anchor: .center) }
+                    }
                 }
                 errorLabel
             }
@@ -162,8 +169,30 @@ struct DetailExperience: View {
                     .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused == ep.id ? OGTVTheme.accent : .white.opacity(0.1), lineWidth: focused == ep.id ? 2 : 1))
             }.buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: ep.id)
                 .contextMenu { if !locked { Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } } } }
-                .onMoveCommand { direction in if direction == .left { focused = "season-\(season)" } }
             if completed && !slim { Button { play(key(ep), episode: ep, restart: true) } label: { Label("Restart episode", systemImage: "arrow.counterclockwise") }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
+        }
+        .onMoveCommand { direction in
+            if direction == .left { switchSeason(-1, from: ep) }
+            else if direction == .right { switchSeason(1, from: ep) }
+        }
+    }
+
+    private func switchSeason(_ step: Int, from episode: EpisodeRecord) {
+        guard let index = seasons.firstIndex(of: season), seasons.indices.contains(index + step) else { return }
+        let nextSeason = seasons[index + step]
+        let target = episodes.filter { $0.season == nextSeason }.min {
+            abs($0.episode - episode.episode) < abs($1.episode - episode.episode)
+        }
+        seasonFocusTask?.cancel()
+        seasonTargetEpisode = target?.id
+        focused = nil
+        withAnimation(.easeInOut(duration: 0.2)) { season = nextSeason }
+        // Wait for the new lazy rows to be mounted before restoring focus.
+        seasonFocusTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled else { return }
+            focused = target?.id ?? "season-\(nextSeason)"
+            seasonTargetEpisode = nil
         }
     }
 
