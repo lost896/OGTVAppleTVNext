@@ -7,6 +7,7 @@ struct DetailExperience: View {
     let item: MediaItem
     let close: () -> Void
     var autoplay = false
+    var resumeEntry: MediaItem? = nil
     @State private var detail: MediaItem?
     @State private var season = 1
     @State private var expanded = Set<String>()
@@ -211,7 +212,16 @@ struct DetailExperience: View {
                         if parts.count == 3, let s = Int(parts[1]), let e = Int(parts[2]), let ep = episodes.first(where: { $0.season == s && $0.episode == e }) { watched.insert(ep.id) }
                     }
                 }
-                let target = episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
+                var target: EpisodeRecord?
+                if autoplay, let entry = resumeEntry,
+                   let current = episodes.firstIndex(where: {
+                       $0.season == (entry.lastSeason ?? entry.season) && $0.episode == (entry.lastEpisode ?? entry.episode)
+                   }) {
+                    target = entry.historyCompleted
+                        ? episodes.dropFirst(current + 1).first(where: \.isPlaybackAvailable)
+                        : episodes[current]
+                }
+                target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
                 season = target?.season ?? 1; focused = target?.id
                 if autoplay, let target { play(key(target), episode: target) }
             } else {

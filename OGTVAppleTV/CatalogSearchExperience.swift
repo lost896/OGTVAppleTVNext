@@ -52,6 +52,10 @@ struct SearchExperience: View {
     @State private var query = ""
     @State private var results: [MediaItem] = []
     @State private var searching = false
+    @State private var providerResults: [MediaItem] = []
+    @State private var importing: String?
+    @State private var importPercent = 0.0
+    @State private var message: String?
 
     var body: some View {
         ZStack {
@@ -65,12 +69,32 @@ struct SearchExperience: View {
                         .font(.system(size: 24))
                         .onSubmit { performSearch() }
                     if searching { ProgressView().tint(OGTVTheme.accent) }
+                    if let message { Text(message).foregroundStyle(OGTVTheme.warning).font(.system(size: 18)) }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
                         ForEach(results) { item in HomeCard(item: item, open: { open(item) }) }
+                    }
+                    if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button("Search beyond your library") { searchProvider() }
+                            .buttonStyle(OGTVFocusStyle()).focusEffectDisabled().disabled(searching)
+                    }
+                    if !providerResults.isEmpty {
+                        SectionHeading(eyebrow: "DISCOVER MORE", title: "Add a new story")
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                            ForEach(providerResults) { item in HomeCard(item: item, open: { importTitle(item) }) }
+                        }
                     }
                     Spacer(minLength: 160)
                 }
                 .padding(72)
+            }
+        }
+        .overlay {
+            if let importing {
+                VStack(spacing: 18) {
+                    Text("Adding \(importing)").font(.system(size: 26, weight: .semibold, design: .serif))
+                    ProgressView(value: importPercent, total: 100).tint(OGTVTheme.accent).frame(width: 450)
+                    Text("\(Int(importPercent))%").foregroundStyle(OGTVTheme.textSecondary)
+                }.padding(40).ogtvGlass()
             }
         }
     }
@@ -78,9 +102,31 @@ struct SearchExperience: View {
     private func performSearch() {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         searching = true
+        providerResults = []; message = nil
         Task {
             defer { searching = false }
-            if let response = try? await api.searchDatabase(query) { results = response.results }
+            do { results = try await api.searchDatabase(query).results }
+            catch { message = error.localizedDescription }
+        }
+    }
+    private func searchProvider() {
+        searching = true; message = nil
+        Task {
+            defer { searching = false }
+            do { providerResults = try await api.searchProvider(query).results }
+            catch { message = error.localizedDescription }
+        }
+    }
+    private func importTitle(_ item: MediaItem) {
+        guard importing == nil else { return }
+        importing = item.title; importPercent = 0; message = nil
+        Task {
+            defer { importing = nil }
+            do {
+                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: item.title) { percent, _, _ in importPercent = percent }
+                api.promoteImportedTitle(title)
+                open(title)
+            } catch { message = error.localizedDescription }
         }
     }
 }

@@ -14,6 +14,7 @@ struct OGTVRootView: View {
     @State private var selectedTab = 0
     @State private var showingSearch = false
     @State private var showingSettings = false
+    @State private var pendingSearchItem: MediaItem?
 
     var body: some View {
         ZStack {
@@ -48,7 +49,11 @@ struct OGTVRootView: View {
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .title(let item): DetailExperience(item: item, close: { self.destination = nil })
-            case .resume(let item): DetailExperience(item: item, close: { self.destination = nil }, autoplay: true)
+            case .resume(let item):
+                DetailExperience(item: item, close: { self.destination = nil }, autoplay: true,
+                    resumeEntry: api.latestWatchEntry.flatMap { entry in
+                        (entry.parentContentKey ?? entry.contentKey) == (item.parentContentKey ?? item.contentKey) ? entry : nil
+                    })
             }
         }
     }
@@ -68,8 +73,10 @@ struct OGTVRootView: View {
         .ogtvGlass(cornerRadius: 24)
         .padding(.horizontal, 52)
         .padding(.bottom, 22)
-        .sheet(isPresented: $showingSearch) {
-            SearchExperience(open: { destination = .title($0); showingSearch = false })
+        .sheet(isPresented: $showingSearch, onDismiss: {
+            if let item = pendingSearchItem { destination = .title(item); pendingSearchItem = nil }
+        }) {
+            SearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
                 .environmentObject(api)
         }
         .sheet(isPresented: $showingSettings) { ExperienceSettings() }
