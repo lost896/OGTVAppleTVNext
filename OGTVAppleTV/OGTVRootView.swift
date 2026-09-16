@@ -22,6 +22,7 @@ struct OGTVRootView: View {
     @State private var pendingSearchItem: MediaItem?
     @State private var lastMovieCard: String?
     @State private var lastSeriesCard: String?
+    @State private var lastCollectionCard: String?
     @State private var returnToLibrary = 0
     @FocusState private var navigationFocus: LibraryNavigationFocus?
 
@@ -35,6 +36,9 @@ struct OGTVRootView: View {
             case 2:
                 CatalogExperience(kind: "tv", open: { destination = .title($0) },
                     navigationFocus: $navigationFocus, lastFocusedCard: $lastSeriesCard, returnRequest: returnToLibrary)
+            case 3:
+                CollectionsExperience(navigationFocus: $navigationFocus,
+                    lastFocusedCard: $lastCollectionCard, returnRequest: returnToLibrary)
             default: HomeExperience(open: { destination = .title($0) }, resume: { destination = .resume($0) })
             }
             VStack {
@@ -76,20 +80,21 @@ struct OGTVRootView: View {
             tab("house.fill", "Home", 0)
             tab("film", "Movies", 1)
             tab("tv", "Series", 2)
+            tab("square.stack.fill", "Collections", 3)
             Button { showingSearch = true } label: { Label("Search", systemImage: "magnifyingglass") }
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
-                .focused($navigationFocus, equals: .dock(3))
+                .focused($navigationFocus, equals: .dock(4))
             Button { showingSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                 .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
-                .focused($navigationFocus, equals: .dock(4))
+                .focused($navigationFocus, equals: .dock(5))
         }
         .padding(14)
         .ogtvGlass(cornerRadius: 24)
         .padding(.horizontal, 52)
         .padding(.bottom, 22)
         .onMoveCommand { direction in
-            if direction == .up, selectedTab == 1 || selectedTab == 2 {
+            if direction == .up, (1...3).contains(selectedTab) {
                 returnToLibrary += 1
             }
         }

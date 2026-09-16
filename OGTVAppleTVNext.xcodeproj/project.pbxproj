@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000016 /* CollectionsExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* CollectionsExperience.swift */; };
 		A10000000000000000000001 /* OGTVAppleTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* OGTVAppleTVApp.swift */; };
 		A10000000000000000000003 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* APIClient.swift */; };
 		A10000000000000000000004 /* APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* APIModels.swift */; };
@@ -21,6 +22,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A20000000000000000000016 /* CollectionsExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionsExperience.swift; sourceTree = "<group>"; };
 		A20000000000000000000001 /* OGTVAppleTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OGTVAppleTVApp.swift; sourceTree = "<group>"; };
 		A20000000000000000000003 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		A20000000000000000000004 /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
@@ -71,6 +73,7 @@
 				A20000000000000000000013 /* CatalogSearchExperience.swift */,
 				A20000000000000000000014 /* DetailExperience.swift */,
 				A20000000000000000000015 /* PlaybackExperience.swift */,
+				A20000000000000000000016 /* CollectionsExperience.swift */,
 				A20000000000000000000005 /* Assets.xcassets */,
 			);
 			path = OGTVAppleTV;
@@ -163,6 +166,7 @@
 				A10000000000000000000013 /* CatalogSearchExperience.swift in Sources */,
 				A10000000000000000000014 /* DetailExperience.swift in Sources */,
 				A10000000000000000000015 /* PlaybackExperience.swift in Sources */,
+				A10000000000000000000016 /* CollectionsExperience.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
