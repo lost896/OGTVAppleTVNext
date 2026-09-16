@@ -5,16 +5,15 @@ enum CollectionReleasePolicy {
         let normalized = status.lowercased().filter { $0.isLetter }
         let unreleased: Set<String> = ["upcoming", "unreleased", "planned", "inproduction", "postproduction", "rumored", "announced", "notyetreleased"]
         guard !unreleased.contains(normalized) else { return false }
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.calendar = Calendar(identifier: .gregorian)
-        parser.dateFormat = "yyyy-MM-dd"
-        parser.isLenient = false
-        guard let date = parser.date(from: String(raw.prefix(10))) else {
+        let parts = raw.prefix(10).split(separator: "-")
+        let calendar = Calendar(identifier: .gregorian)
+        guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              (1...12).contains(month), (1...31).contains(day),
+              let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
             // Older released catalog entries can legitimately have no date.
             return true
         }
-        return date <= parser.calendar.startOfDay(for: today)
+        return date <= calendar.startOfDay(for: today)
     }
 }
 
