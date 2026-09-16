@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct CatalogExperience: View {
     @EnvironmentObject private var api: APIClient
@@ -96,11 +97,9 @@ struct SearchExperience: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
                     SectionHeading(eyebrow: "FIND SOMETHING", title: "Search OGTV")
-                    TextField("Titles, actors, or keywords", text: $query)
-                        .textFieldStyle(.plain)
+                    ImmediateSearchEntry(text: $query, submit: performSearch)
+                        .frame(height: 64)
                         .padding(22).ogtvGlass(cornerRadius: 18)
-                        .font(.system(size: 24))
-                        .onSubmit { performSearch() }
                     if searching { ProgressView().tint(OGTVTheme.accent) }
                     if let message { Text(message).foregroundStyle(OGTVTheme.warning).font(.system(size: 18)) }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
@@ -160,6 +159,69 @@ struct SearchExperience: View {
                 api.promoteImportedTitle(title)
                 open(title)
             } catch { message = error.localizedDescription }
+        }
+    }
+}
+
+// Enter editing, rather than merely focusing a tvOS TextField. Focusing alone
+// still requires another Select press to show the system text-entry screen.
+private struct ImmediateSearchEntry: UIViewRepresentable {
+    @Binding var text: String
+    let submit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, submit: submit) }
+
+    func makeUIView(context: Context) -> SearchEntryTextField {
+        let field = SearchEntryTextField()
+        field.placeholder = "Search titles"
+        field.text = text
+        field.font = .systemFont(ofSize: 24)
+        field.textColor = .white
+        field.returnKeyType = .search
+        field.autocorrectionType = .no
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: SearchEntryTextField, context: Context) {
+        if field.text != text { field.text = text }
+        context.coordinator.text = $text
+        context.coordinator.submit = submit
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var text: Binding<String>
+        var submit: () -> Void
+        private var submitted = false
+        init(text: Binding<String>, submit: @escaping () -> Void) { self.text = text; self.submit = submit }
+        @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
+        func textFieldDidBeginEditing(_ textField: UITextField) { submitted = false }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            finish(textField)
+            textField.resignFirstResponder()
+            return true
+        }
+        func textFieldDidEndEditing(_ textField: UITextField) { finish(textField) }
+        private func finish(_ field: UITextField) {
+            changed(field)
+            guard !submitted, !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            submitted = true
+            submit()
+        }
+    }
+}
+
+private final class SearchEntryTextField: UITextField {
+    private var opened = false
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, !opened else { return }
+        opened = true
+        // Allow the search presentation to finish before requesting its keyboard.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.becomeFirstResponder()
         }
     }
 }
