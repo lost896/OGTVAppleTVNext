@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Test release filtering
+        run: swift test
       - name: Compile tvOS simulator app
         run: >-
           xcodebuild -project OGTVAppleTVNext.xcodeproj -scheme OGTV

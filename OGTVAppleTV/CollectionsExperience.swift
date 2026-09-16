@@ -34,7 +34,7 @@ struct CollectionsExperience: View {
                                         .frame(width: 260, height: 365)
                                         .clipShape(RoundedRectangle(cornerRadius: 20))
                                     Text(group.name).font(.system(size: 23, weight: .semibold, design: .serif)).lineLimit(2)
-                                    Text("\(group.availableCount) of \(group.memberCount) films in your library")
+                                    Text("\(group.releasedMembers.filter(\.inDatabase).count) of \(group.releasedMembers.count) films in your library")
                                         .font(.system(size: 15)).foregroundStyle(OGTVTheme.textSecondary)
                                 }.frame(width: 260, alignment: .leading)
                             }
@@ -66,7 +66,7 @@ struct CollectionsExperience: View {
     private func load() async {
         loading = true; error = nil
         defer { loading = false }
-        do { groups = try await api.loadCollections() }
+        do { groups = try await api.loadCollections().filter { !$0.releasedMembers.isEmpty } }
         catch is CancellationError { }
         catch { self.error = error.localizedDescription }
     }
@@ -86,7 +86,7 @@ private struct CollectionWorldExperience: View {
     @State private var message: String?
     private var content: MovieGroup { refreshed ?? group }
     private var members: [MovieGroupMember] {
-        content.members.sorted { a, b in
+        content.releasedMembers.sorted { a, b in
             let left = storyOrder ? (a.storyOrder ?? a.releaseOrder ?? Int.max) : (a.releaseOrder ?? Int.max)
             let right = storyOrder ? (b.storyOrder ?? b.releaseOrder ?? Int.max) : (b.releaseOrder ?? Int.max)
             if left != right { return left < right }
@@ -103,7 +103,7 @@ private struct CollectionWorldExperience: View {
                     Spacer(minLength: 200)
                     Text("CONNECTED WORLDS").font(.system(size: 14, weight: .black)).tracking(3).foregroundStyle(OGTVTheme.accent)
                     Text(content.name).font(.system(size: 64, weight: .medium, design: .serif))
-                    Text("\(content.availableCount) films in your library · \(content.memberCount) films in this world")
+                    Text("\(members.filter(\.inDatabase).count) films in your library · \(members.count) released films")
                         .font(.system(size: 21)).foregroundStyle(OGTVTheme.textSecondary)
                     HStack(spacing: 14) {
                         Button("Release order") { storyOrder = false }.buttonStyle(OGTVFocusStyle(prominent: !storyOrder)).focusEffectDisabled()

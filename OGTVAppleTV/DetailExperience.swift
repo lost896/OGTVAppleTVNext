@@ -87,7 +87,7 @@ struct DetailExperience: View {
                         }.frame(maxWidth: 950, alignment: .leading)
                         Spacer(minLength: 0)
                     }
-                    if let collection, collection.members.count > 1 { timeline(collection) }
+                    if let collection, collection.releasedMembers.count > 1 { timeline(collection) }
                     if !content.metadata.cast.isEmpty { castRail }
                 }.padding(.horizontal, 72).padding(.bottom, 56)
             }
@@ -200,7 +200,7 @@ struct DetailExperience: View {
         VStack(alignment: .leading, spacing: 18) {
             SectionHeading(eyebrow: "CONNECTED STORIES", title: collection.collection?.name ?? "Collection")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 26) { ForEach(collection.members.sorted { $0.releaseDate < $1.releaseDate }) { member in
+                HStack(spacing: 26) { ForEach(collection.releasedMembers.sorted { $0.releaseDate < $1.releaseDate }) { member in
                     Button { if let key = member.contentKey { Task { openedMovie = try? await api.loadTitle(key, refresh: true) } } else { error = "This film is not available in your library yet." } } label: {
                         VStack(alignment: .leading, spacing: 10) { poster(member.poster, width: 155, height: 230); Text(member.title).font(.system(size: 16, weight: .semibold)).lineLimit(1); Text(releaseDate(member.releaseDate)).font(.system(size: 13)).foregroundStyle(OGTVTheme.textSecondary) }.frame(width: 155)
                     }.buttonStyle(PosterFocusStyle()).focusEffectDisabled()

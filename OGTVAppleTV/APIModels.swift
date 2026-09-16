@@ -1,5 +1,35 @@
 import Foundation
 
+enum CollectionReleasePolicy {
+    static func includes(date raw: String, status: String = "", today: Date = Date()) -> Bool {
+        let normalized = status.lowercased().filter { $0.isLetter }
+        let unreleased: Set<String> = ["upcoming", "unreleased", "planned", "inproduction", "postproduction", "rumored", "announced", "notyetreleased"]
+        guard !unreleased.contains(normalized) else { return false }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.calendar = Calendar(identifier: .gregorian)
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let date = parser.date(from: String(raw.prefix(10))) else {
+            // Older released catalog entries can legitimately have no date.
+            return true
+        }
+        return date <= parser.calendar.startOfDay(for: today)
+    }
+}
+
+extension MovieGroup {
+    var releasedMembers: [MovieGroupMember] {
+        members.filter { CollectionReleasePolicy.includes(date: $0.releaseDate, status: $0.releaseStatus) }
+    }
+}
+
+extension MovieCollectionResponse {
+    var releasedMembers: [MovieCollectionMember] {
+        members.filter { CollectionReleasePolicy.includes(date: $0.releaseDate) }
+    }
+}
+
 struct PlaybackResponse: Decodable {
     let streamURL: String
     let headers: [String: String]
