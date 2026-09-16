@@ -14,6 +14,7 @@ struct DetailExperience: View {
     @State private var collection: MovieCollectionResponse?
     @State private var openedMovie: MediaItem?
     @State private var player: AVPlayer?
+    @State private var trailer: AVPlayer?
     @State private var playbackKey = ""
     @State private var activeEpisode: EpisodeRecord?
     @State private var subtitles: [PlaybackSubtitle] = []
@@ -47,6 +48,9 @@ struct DetailExperience: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in if phase == .background, player != nil { stop(); close() } }
+        .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil } })) {
+            if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
+        }
     }
 
     private var screeningRoom: some View {
@@ -65,12 +69,17 @@ struct DetailExperience: View {
                                 Button { play(content.contentKey) } label: { Label(resume == nil ? "Start screening" : "Continue film", systemImage: "play.fill") }
                                     .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
                                 if resume != nil { Button("Restart") { play(content.contentKey, restart: true) }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
+                                if let url = URL(string: content.trailerURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                                    Button { trailer = AVPlayer(url: url); trailer?.play() } label: { Label("Trailer", systemImage: "film") }
+                                        .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                                }
                             }
                             errorLabel
                         }.frame(maxWidth: 950, alignment: .leading)
                         Spacer(minLength: 0)
                     }
                     if let collection, collection.members.count > 1 { timeline(collection) }
+                    if !content.metadata.cast.isEmpty { castRail }
                 }.padding(.horizontal, 72).padding(.bottom, 56)
             }
         }
@@ -165,6 +174,22 @@ struct DetailExperience: View {
         }
     }
     private func poster(_ url: String, width: CGFloat, height: CGFloat) -> some View { OGTVArtwork(url: url, title: content.title).frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: 20)).shadow(color: .black.opacity(0.5), radius: 15, y: 8) }
+    private var castRail: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SectionHeading(eyebrow: "BEHIND THE STORY", title: "Cast")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 24) {
+                    ForEach(content.metadata.cast.prefix(16)) { person in
+                        VStack(alignment: .leading, spacing: 8) {
+                            OGTVArtwork(url: person.imageURL, title: person.name).frame(width: 110, height: 145).clipShape(RoundedRectangle(cornerRadius: 14))
+                            Text(person.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            Text(person.character).font(.system(size: 13)).lineLimit(1).foregroundStyle(OGTVTheme.textSecondary)
+                        }.frame(width: 150, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
     private func eyebrow(_ text: String) -> some View { Text(text).font(.system(size: 13, weight: .black)).tracking(3).foregroundStyle(OGTVTheme.accent) }
     private var facts: some View { HStack(spacing: 10) { if let year = content.year { MetadataPill(text: String(year)) }; if let rating = content.rating { MetadataPill(text: String(format: "★ %.1f", rating), tint: .yellow) }; if !content.runtime.isEmpty { MetadataPill(text: content.runtime) } } }
     @ViewBuilder private var errorLabel: some View { if let error { Text(error).font(.system(size: 17)).foregroundStyle(OGTVTheme.warning) } }
@@ -224,4 +249,13 @@ struct DetailExperience: View {
         do { try await api.setWatched(key(ep), watched: value); withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { if value { watched.insert(ep.id); expanded.remove(ep.id) } else { watched.remove(ep.id) } } }
         catch { self.error = error.localizedDescription }
     }
+}
+
+private struct TrailerExperience: UIViewControllerRepresentable {
+    let player: AVPlayer
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController(); controller.player = player; return controller
+    }
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) { }
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) { controller.player?.pause() }
 }

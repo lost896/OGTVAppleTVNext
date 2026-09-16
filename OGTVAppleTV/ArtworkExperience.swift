@@ -42,7 +42,7 @@ final class OGTVArtworkPipeline: ObservableObject {
         inFlight[url] = task
         defer { inFlight[url] = nil }
         let image = try await task.value
-        decoded.setObject(image, forKey: url as NSURL, cost: image.jpegData(compressionQuality: 0.8)?.count ?? 1)
+        decoded.setObject(image, forKey: url as NSURL, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1)
         return image
     }
 }
@@ -83,7 +83,11 @@ struct OGTVArtwork: View {
             image = nil
             failed = false
             guard let resolved = api.artworkURL(url) else { failed = true; return }
-            do { image = try await OGTVArtworkPipeline.shared.image(for: resolved) }
+            do {
+                let loaded = try await OGTVArtworkPipeline.shared.image(for: resolved)
+                try Task.checkCancellation()
+                image = loaded
+            }
             catch is CancellationError { }
             catch { failed = true }
         }

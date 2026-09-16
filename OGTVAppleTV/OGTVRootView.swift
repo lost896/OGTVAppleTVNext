@@ -87,7 +87,7 @@ private struct HomeExperience: View {
                 VStack(alignment: .leading, spacing: 38) {
                     header
                     hero.frame(minHeight: geometry.size.height * 0.55, alignment: .bottom)
-                    if !api.previouslyWatchedItems.isEmpty { rail("Your unfinished stories", api.previouslyWatchedItems) }
+                    if !api.previouslyWatchedItems.isEmpty { continueRail }
                     rail("Tonight deserves a great story", api.recommendationItems)
                     rail("Fresh chapters", api.episodeItems)
                     Spacer(minLength: 160)
@@ -151,6 +151,34 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
+            }
+        }
+    }
+
+    private var continueRail: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SectionHeading(eyebrow: "PICK UP WHERE YOU LEFT OFF", title: "Your viewing journal")
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 24) {
+                    ForEach(api.previouslyWatchedItems) { item in
+                        Button { resume(item) } label: {
+                            ZStack(alignment: .bottomLeading) {
+                                OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
+                                LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
+                                HStack(alignment: .bottom) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(item.title).font(.system(size: 25, weight: .semibold, design: .serif)).lineLimit(1)
+                                        Text(item.kind == "tv" ? "Continue the series" : "Return to the film")
+                                            .font(.system(size: 15)).foregroundStyle(.white.opacity(0.68))
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.circle.fill").font(.system(size: 35)).foregroundStyle(OGTVTheme.accent)
+                                }.padding(22)
+                            }
+                            .frame(width: 400, height: 225).clipShape(RoundedRectangle(cornerRadius: 22))
+                        }.buttonStyle(PosterFocusStyle()).focusEffectDisabled()
+                    }
+                }.padding(.vertical, 18)
             }
         }
     }

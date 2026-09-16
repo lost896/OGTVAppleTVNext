@@ -5,12 +5,9 @@ struct CatalogExperience: View {
     let kind: String
     let open: (MediaItem) -> Void
     @State private var sortByRating = false
-    @State private var query = ""
 
     private var items: [MediaItem] {
-        let source = kind == "movie" ? api.movieItems : api.tvItems
-        guard !query.isEmpty else { return source }
-        return source.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        kind == "movie" ? api.movieItems : api.tvItems
     }
 
     var body: some View {
@@ -19,16 +16,10 @@ struct CatalogExperience: View {
                 HStack(alignment: .bottom) {
                     SectionHeading(eyebrow: "LIBRARY", title: kind == "movie" ? "Movies" : "Series", trailing: "\(items.count) OF \(api.catalogTotal(kind: kind))")
                     Spacer()
-                    TextField("Search this library", text: $query)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 330)
-                    Button { sortByRating.toggle(); Task { await api.applyCatalogQuery(kind: kind, bestRated: sortByRating, minimumRating: nil, year: nil, genre: nil) } } label: {
-                        Label(sortByRating ? "Top Rated" : "All Titles", systemImage: "line.3.horizontal.decrease.circle")
-                    }
-                    .buttonStyle(OGTVFocusStyle())
-                    .focusEffectDisabled()
                 }
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(215), spacing: 26), count: 6), spacing: 34) {
+                Text(sortByRating ? "The highest rated stories in your library" : "Hold Select on a poster to shape your collection")
+                    .font(.system(size: 19)).foregroundStyle(OGTVTheme.textSecondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
                     ForEach(items) { item in HomeCard(item: item, open: { open(item) }) }
                 }
                 if api.canLoadMoreCatalog(kind: kind) {
@@ -38,6 +29,19 @@ struct CatalogExperience: View {
                 Spacer(minLength: 140)
             }
             .padding(.horizontal, 72).padding(.top, 54)
+        }
+        .contextMenu {
+            Button(sortByRating ? "Default order" : "Best rated") {
+                sortByRating.toggle()
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: sortByRating, minimumRating: nil, year: nil, genre: nil) }
+            }
+            Button("Only highly rated: 7 and up") {
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: true, minimumRating: 7, year: nil, genre: nil) }
+            }
+            Button("Reset filters") {
+                sortByRating = false
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: false, minimumRating: nil, year: nil, genre: nil) }
+            }
         }
     }
 }
@@ -56,11 +60,12 @@ struct SearchExperience: View {
                 VStack(alignment: .leading, spacing: 28) {
                     SectionHeading(eyebrow: "FIND SOMETHING", title: "Search OGTV")
                     TextField("Titles, actors, or keywords", text: $query)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .padding(22).ogtvGlass(cornerRadius: 18)
                         .font(.system(size: 24))
                         .onSubmit { performSearch() }
                     if searching { ProgressView().tint(OGTVTheme.accent) }
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(215), spacing: 26), count: 6), spacing: 34) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
                         ForEach(results) { item in HomeCard(item: item, open: { open(item) }) }
                     }
                     Spacer(minLength: 160)
