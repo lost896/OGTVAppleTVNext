@@ -107,7 +107,7 @@ private struct CollectionWorldExperience: View {
                         .font(.system(size: 21)).foregroundStyle(OGTVTheme.textSecondary)
                     HStack(spacing: 14) {
                         Button("Release order") { storyOrder = false }.buttonStyle(OGTVFocusStyle(prominent: !storyOrder)).focusEffectDisabled()
-                        if content.supportedSorts.contains("story") {
+                        if content.supportedSorts.contains("story_order") || content.supportedSorts.contains("story") {
                             Button("Story order") { storyOrder = true }.buttonStyle(OGTVFocusStyle(prominent: storyOrder)).focusEffectDisabled()
                         }
                     }
@@ -132,7 +132,7 @@ private struct CollectionWorldExperience: View {
         }
         .onExitCommand { if !candidates.isEmpty { candidates = [] } else { close() } }
         .task {
-            storyOrder = content.selectedSort == "story"
+            storyOrder = content.selectedSort == "story_order" || content.selectedSort == "story"
             await refresh()
         }
         .fullScreenCover(item: $opened, onDismiss: { Task { await refresh() } }) { movie in

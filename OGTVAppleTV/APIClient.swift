@@ -152,18 +152,18 @@ final class APIClient: ObservableObject {
                 } else {
                     continue
                 }
+                // The journal is a short queue for continuing playback.
+                // Finished movies remain in server history but leave this queue.
+                // TV entries stay eligible so the hero can advance episodes.
+                let completed = entry.historyCompleted
+                    || (entry.durationSeconds > 0 && entry.positionSeconds >= entry.durationSeconds * 0.9)
+                guard resolvedTitle.kind != "movie" || !completed else { continue }
                 titles.append(resolvedTitle)
-
-                // A completed movie belongs in viewing history, but it is no
-                // longer something the hero should offer to resume. Completed
-                // TV episodes remain eligible because resumeFromHero advances
-                // them to the next available episode.
-                let isCompletedMovie = resolvedTitle.kind == "movie" && entry.historyCompleted
-                if firstResumeEntry == nil, !isCompletedMovie {
+                if firstResumeEntry == nil {
                     firstResumeEntry = entry
                     firstResumeTitle = resolvedTitle
                 }
-                if titles.count == 24 { break }
+                if titles.count == 12 { break }
             }
             latestWatchEntry = firstResumeEntry
             resumeWatchingItem = firstResumeTitle

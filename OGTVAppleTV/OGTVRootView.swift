@@ -18,7 +18,6 @@ struct OGTVRootView: View {
     @State private var destination: OGTVDestination?
     @State private var selectedTab = 0
     @State private var showingSearch = false
-    @State private var showingSettings = false
     @State private var pendingSearchItem: MediaItem?
     @State private var lastMovieCard: String?
     @State private var lastSeriesCard: String?
@@ -85,9 +84,6 @@ struct OGTVRootView: View {
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
                 .focused($navigationFocus, equals: .dock(4))
-            Button { showingSettings = true } label: { Image(systemName: "slider.horizontal.3") }
-                .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
-                .focused($navigationFocus, equals: .dock(5))
         }
         .padding(14)
         .ogtvGlass(cornerRadius: 24)
@@ -104,7 +100,6 @@ struct OGTVRootView: View {
             SearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
                 .environmentObject(api)
         }
-        .sheet(isPresented: $showingSettings) { ExperienceSettings() }
     }
 
     private func tab(_ icon: String, _ title: String, _ index: Int) -> some View {
