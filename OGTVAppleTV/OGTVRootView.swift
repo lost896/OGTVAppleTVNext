@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum LibraryNavigationFocus: Hashable {
     case dock(Int)
@@ -14,6 +15,7 @@ private enum OGTVDestination: Identifiable {
 
 struct OGTVRootView: View {
     @EnvironmentObject private var api: APIClient
+    @EnvironmentObject private var playbackLifecycle: PlaybackLifecycle
     @Environment(\.scenePhase) private var scenePhase
     @State private var destination: OGTVDestination?
     @State private var selectedTab = 0
@@ -60,7 +62,20 @@ struct OGTVRootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await api.refreshLibrary() } }
+            if phase == .background { playbackLifecycle.suspend() }
+            if phase == .active {
+                returnFromSleep()
+                Task { await api.refreshLibrary() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            playbackLifecycle.becameInactive()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            playbackLifecycle.suspend()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            returnFromSleep()
         }
         .fullScreenCover(item: $destination) { destination in
             switch destination {
@@ -110,6 +125,14 @@ struct OGTVRootView: View {
         .buttonStyle(OGTVFocusStyle(prominent: selectedTab == index))
         .focusEffectDisabled()
         .focused($navigationFocus, equals: .dock(index))
+    }
+
+    private func returnFromSleep() {
+        guard playbackLifecycle.restoreForeground() else { return }
+        destination = nil
+        showingSearch = false
+        selectedTab = 0
+        navigationFocus = .dock(0)
     }
 }
 

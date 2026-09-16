@@ -5,6 +5,44 @@ import UIKit
 
 private let playbackLogger = Logger(subsystem: "com.lost896.OGTVAppleTV.next", category: "Playback")
 
+@MainActor
+final class PlaybackLifecycle: ObservableObject {
+    private var active = false
+    private var returnHome = false
+    private var inactiveSince: Date?
+    private weak var currentPlayer: AVPlayer?
+    private var closePlayback: (() -> Void)?
+
+    func begin(close: @escaping () -> Void) {
+        active = true
+        closePlayback = close
+    }
+    func attach(_ player: AVPlayer) { currentPlayer = player }
+    func end() {
+        active = false
+        currentPlayer = nil
+        closePlayback = nil
+    }
+    func becameInactive() { inactiveSince = Date() }
+    func suspend() {
+        guard active else { return }
+        returnHome = true
+        currentPlayer?.pause()
+        let close = closePlayback
+        end()
+        close?()
+    }
+    func restoreForeground() -> Bool {
+        // Some tvOS interruptions do not deliver a scene background transition.
+        // A long interruption must not restore an expired stream session either.
+        if active, let inactiveSince, Date().timeIntervalSince(inactiveSince) >= 30 { suspend() }
+        inactiveSince = nil
+        let home = returnHome
+        returnHome = false
+        return home
+    }
+}
+
 func makePlaybackPlayer(response: PlaybackResponse) throws -> AVPlayer {
     guard let url = URL(string: response.streamURL) else { throw URLError(.badURL) }
     // The player item must only use the freshly returned stream_url.

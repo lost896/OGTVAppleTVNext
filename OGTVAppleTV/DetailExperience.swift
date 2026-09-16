@@ -3,6 +3,7 @@ import AVKit
 
 struct DetailExperience: View {
     @EnvironmentObject private var api: APIClient
+    @EnvironmentObject private var playbackLifecycle: PlaybackLifecycle
     @Environment(\.scenePhase) private var scenePhase
     let item: MediaItem
     let close: () -> Void
@@ -26,6 +27,7 @@ struct DetailExperience: View {
     @State private var nextCountdown = 5
     @State private var seasonTargetEpisode: String?
     @State private var seasonFocusTask: Task<Void, Never>?
+    @State private var playbackTask: Task<Void, Never>?
     @FocusState private var focused: String?
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
@@ -55,7 +57,7 @@ struct DetailExperience: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { pendingNext = nil; if player != nil { stop(); close() } }
+            if phase == .background { pendingNext = nil; playbackLifecycle.suspend() }
         }
         .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil } })) {
             if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
@@ -262,20 +264,29 @@ struct DetailExperience: View {
     }
     private func play(_ key: String, episode: EpisodeRecord? = nil, restart: Bool = false) {
         guard !loading else { return }; loading = true; error = nil
-        Task {
+        playbackLifecycle.begin { stop(); close() }
+        playbackTask = Task {
             defer { loading = false }
             do {
                 async let response = api.loadPlayback(key)
                 async let saved = api.loadWatchProgress(key)
                 let resolved = try await response
                 let progress = try? await saved
+                try Task.checkCancellation()
                 let newPlayer = try makePlaybackPlayer(response: resolved)
                 if !restart, let progress, progress.positionSeconds > 5, progress.durationSeconds <= 0 || progress.positionSeconds < progress.durationSeconds * 0.9 { await newPlayer.seek(to: CMTime(seconds: progress.positionSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
-                playbackKey = key; activeEpisode = episode; subtitles = resolved.subtitles; player = newPlayer; newPlayer.play()
-            } catch { self.error = error.localizedDescription }
+                try Task.checkCancellation()
+                playbackKey = key; activeEpisode = episode; subtitles = resolved.subtitles; player = newPlayer
+                playbackLifecycle.attach(newPlayer)
+                newPlayer.play()
+            } catch is CancellationError { playbackLifecycle.end() }
+            catch { playbackLifecycle.end(); self.error = error.localizedDescription }
         }
     }
     private func stop() {
+        playbackTask?.cancel()
+        playbackTask = nil
+        playbackLifecycle.end()
         guard let current = player else { return }
         let position = current.currentTime().seconds; let duration = reliablePlaybackDuration(for: current)
         if let activeEpisode, duration > 0, position / duration >= 0.9 { watched.insert(activeEpisode.id) }
