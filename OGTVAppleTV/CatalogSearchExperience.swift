@@ -20,11 +20,20 @@ struct CatalogExperience: View {
                 Text(sortByRating ? "The highest rated stories in your library" : "Hold Select on a poster to shape your collection")
                     .font(.system(size: 19)).foregroundStyle(OGTVTheme.textSecondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
-                    ForEach(items) { item in HomeCard(item: item, open: { open(item) }) }
+                    ForEach(items) { item in
+                        HomeCard(item: item, open: { open(item) })
+                            .onAppear {
+                                // Prefetch roughly two rows before the end while
+                                // retaining stable card identities and remote focus.
+                                if items.suffix(18).contains(where: { $0.contentKey == item.contentKey }) {
+                                    Task { await api.loadMoreCatalog(kind: kind) }
+                                }
+                            }
+                    }
                 }
-                if api.canLoadMoreCatalog(kind: kind) {
-                    Button("LOAD MORE") { Task { await api.loadMoreCatalog(kind: kind) } }
-                        .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                if api.loadingMoreCatalogKinds.contains(kind) {
+                    ProgressView().tint(OGTVTheme.accent)
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
                 }
                 Spacer(minLength: 140)
             }
