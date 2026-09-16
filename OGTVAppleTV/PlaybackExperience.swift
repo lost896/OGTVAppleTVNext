@@ -62,7 +62,10 @@ struct SystemPlayer: UIViewControllerRepresentable {
             api: api,
             player: player,
             contentKey: contentKey,
-            subtitle: subtitles.first,
+            subtitle: subtitles.first(where: { track in
+                let language = track.language?.lowercased() ?? ""
+                return language == "en" || language == "eng" || language.hasPrefix("en-") || track.label.lowercased().contains("english")
+            }),
             onPlaybackEnded: onPlaybackEnded
         )
     }
@@ -183,6 +186,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
         private var subtitlesEnabled: Bool
         private weak var playerController: AVPlayerViewController?
         private weak var subtitleLabel: UILabel?
+        private var nativeSubtitleGroup: AVMediaSelectionGroup?
+        private var nativeEnglishOption: AVMediaSelectionOption?
         weak var infoArtworkImageView: UIImageView?
 
         init(
@@ -316,8 +321,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
                 guard let group = try await item.asset.loadMediaSelectionGroup(for: .legible) else {
                     return
                 }
-                item.select(nil, in: group)
-                playbackLogger.info("Subtitles start disabled for \(self.contentKey, privacy: .public)")
+                nativeSubtitleGroup = group
+                nativeEnglishOption = group.options.first { option in
+                    let language = option.extendedLanguageTag?.lowercased() ?? option.locale?.languageCode?.lowercased() ?? ""
+                    return language == "en" || language == "eng" || language.hasPrefix("en-") || option.displayName.lowercased().contains("english")
+                }
+                item.select(subtitlesEnabled ? nativeEnglishOption : nil, in: group)
+                renderSubtitle()
+                updateSubtitleMenu()
             } catch {
                 playbackLogger.error("Could not load subtitle media selections for \(self.contentKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
@@ -402,15 +413,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
             let parts = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: ",", with: ".")
                 .split(separator: ":")
-            guard parts.count == 3,
-                  let hours = Double(parts[0]),
-                  let minutes = Double(parts[1]),
-                  let seconds = Double(parts[2]) else { return nil }
-            return hours * 3600 + minutes * 60 + seconds
+            guard parts.count == 2 || parts.count == 3 else { return nil }
+            let values = parts.compactMap { Double($0) }
+            guard values.count == parts.count else { return nil }
+            return values.count == 3 ? values[0] * 3600 + values[1] * 60 + values[2] : values[0] * 60 + values[1]
         }
 
         private func renderSubtitle() {
-            guard subtitlesEnabled, !subtitleCues.isEmpty else {
+            guard subtitlesEnabled, nativeEnglishOption == nil, !subtitleCues.isEmpty else {
                 subtitleLabel?.isHidden = true
                 return
             }
@@ -442,12 +452,15 @@ struct SystemPlayer: UIViewControllerRepresentable {
         private func setSubtitlesEnabled(_ enabled: Bool) {
             subtitlesEnabled = enabled
             UserDefaults.standard.set(enabled, forKey: "ogtv.subtitles.enabled")
+            if let group = nativeSubtitleGroup {
+                player.currentItem?.select(enabled ? nativeEnglishOption : nil, in: group)
+            }
             renderSubtitle()
             updateSubtitleMenu()
         }
 
         private func updateSubtitleMenu() {
-            guard subtitle != nil, let controller = playerController else { return }
+            guard subtitle != nil || nativeEnglishOption != nil, let controller = playerController else { return }
             if #available(tvOS 15.0, *) {
                 let off = UIAction(title: "Off", state: subtitlesEnabled ? .off : .on) { [weak self] _ in
                     Task { @MainActor in self?.setSubtitlesEnabled(false) }
