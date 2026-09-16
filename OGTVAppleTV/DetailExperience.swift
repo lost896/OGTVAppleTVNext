@@ -128,7 +128,7 @@ struct DetailExperience: View {
                         .overlay(alignment: .topTrailing) { if completeSeason(value) { Image(systemName: "checkmark.circle.fill").font(.system(size: 28)).foregroundStyle(OGTVTheme.success).padding(12) } }
                         .rotation3DEffect(.degrees(season == value ? 0 : -16), axis: (x: 0, y: 1, z: 0))
                     }
-                    .buttonStyle(.plain).focusEffectDisabled().focused($focused, equals: "season-\(value)")
+                    .buttonStyle(PosterFocusStyle()).focusEffectDisabled().focused($focused, equals: "season-\(value)")
                     .zIndex(season == value ? 100 : Double(value))
                     .contextMenu { Button(completeSeason(value) ? "Mark season unwatched" : "Mark season watched") { let state = !completeSeason(value); Task { for ep in episodes.filter({ $0.season == value && $0.isPlaybackAvailable }) { await mark(ep, state) } } } }
                     .onMoveCommand { direction in if direction == .down { focused = visible.first?.id } }
@@ -160,7 +160,7 @@ struct DetailExperience: View {
                 }.padding(slim ? 18 : 20).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 20))
                     .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused == ep.id ? OGTVTheme.accent : .white.opacity(0.1), lineWidth: focused == ep.id ? 2 : 1))
-            }.buttonStyle(.plain).focusEffectDisabled().focused($focused, equals: ep.id)
+            }.buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: ep.id)
                 .contextMenu { if !locked { Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } } } }
                 .onMoveCommand { direction in if direction == .left { focused = "season-\(season)" } }
             if completed && !slim { Button { play(key(ep), episode: ep, restart: true) } label: { Label("Restart episode", systemImage: "arrow.counterclockwise") }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }

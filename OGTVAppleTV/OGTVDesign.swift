@@ -10,6 +10,19 @@ enum OGTVTheme {
     static let warning = Color(red: 1, green: 0.68, blue: 0.24)
 }
 
+// PlainButtonStyle on tvOS can still supply a system focus plate.
+// These rows already draw their own focus border in the label.
+struct OGTVRowButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .focusEffectDisabled()
+            .brightness(configuration.isPressed ? -0.1 : 0)
+            .shadow(color: focused ? OGTVTheme.accent.opacity(0.18) : .clear, radius: 10)
+            .animation(.easeOut(duration: 0.18), value: focused)
+    }
+}
+
 struct OGTVFocusStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isFocused) private var focused

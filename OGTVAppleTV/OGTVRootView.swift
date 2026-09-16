@@ -239,6 +239,7 @@ struct PosterFocusStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .focusEffectDisabled()
             .scaleEffect(focused ? 1.06 : 1)
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent : .clear, lineWidth: 2).padding(-5))
             .shadow(color: focused ? OGTVTheme.accent.opacity(0.25) : .clear, radius: 18)
