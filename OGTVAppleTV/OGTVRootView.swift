@@ -133,8 +133,19 @@ private struct HomeExperience: View {
                     header
                     hero.frame(minHeight: geometry.size.height * 0.55, alignment: .bottom)
                     if !api.previouslyWatchedItems.isEmpty { continueRail }
-                    rail("Tonight deserves a great story", api.recommendationItems)
-                    rail("Fresh chapters", api.episodeItems)
+                    rail("Popular Today", api.recommendationItems)
+                    if !api.theaterItems.isEmpty {
+                        rail("Now Playing in Theaters", api.theaterItems)
+                    } else {
+                        VStack(alignment: .leading, spacing: 16) {
+                            SectionHeading(eyebrow: "ON THE BIG SCREEN", title: "Now Playing in Theaters")
+                            if api.discoveryLoading { ProgressView().tint(OGTVTheme.accent) }
+                            else if let message = api.theaterMessage {
+                                Text(message).font(.system(size: 18)).foregroundStyle(OGTVTheme.textSecondary)
+                            }
+                        }
+                    }
+                    rail("New Episodes", api.episodeItems)
                     Spacer(minLength: 160)
                 }
                 .padding(.horizontal, 72)

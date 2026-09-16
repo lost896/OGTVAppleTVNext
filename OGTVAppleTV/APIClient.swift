@@ -11,6 +11,9 @@ private struct CatalogQuery: Equatable {
 final class APIClient: ObservableObject {
     @Published private(set) var home: HomeResponse?
     @Published private(set) var recommendationItems: [MediaItem] = []
+    @Published private(set) var theaterItems: [MediaItem] = []
+    @Published private(set) var discoveryLoading = false
+    @Published private(set) var theaterMessage: String?
     @Published private(set) var episodeItems: [MediaItem] = []
     @Published private(set) var feedLoading = false
     @Published private(set) var feedMessage: String?
@@ -98,6 +101,7 @@ final class APIClient: ObservableObject {
             episodeItems = hydrated.sections["episode"] ?? []
             previouslyWatchedItems = await fetchPreviouslyWatched()
             home = hydrated
+            await loadDiscoverySnapshots()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -200,6 +204,27 @@ final class APIClient: ObservableObject {
         }
     }
 
+    // These are independent Home shelves. Switching or refreshing a feed must
+    // not overwrite the other shelf's snapshot or ordering.
+    private func loadDiscoverySnapshots() async {
+        guard !discoveryLoading else { return }
+        discoveryLoading = true
+        defer { discoveryLoading = false }
+        async let popularFeed = try? fetchFeed(components: ["api", "provider", "home", "popular"])
+        async let theatersFeed = try? fetchFeed(components: ["api", "provider", "home", "theaters"])
+        if let popular = await popularFeed, !popular.isEmpty,
+           let resolved = try? await resolveSnapshotOrder(ordered(popular)) {
+            recommendationItems = resolved
+        }
+        if let theaters = await theatersFeed, !theaters.isEmpty,
+           let resolved = try? await resolveSnapshotOrder(ordered(theaters)) {
+            theaterItems = resolved
+            theaterMessage = nil
+        } else {
+            theaterMessage = "The theater snapshot is temporarily unavailable. Refresh Home to try again."
+        }
+    }
+
     func refreshHomeSnapshot(_ feed: String) async {
         activeRecommendationFeed = feed
         feedLoading = true
@@ -247,6 +272,7 @@ final class APIClient: ObservableObject {
                 episodeItems = try await resolveSnapshotOrder(episodeSnapshot)
             }
             await refreshLibrary()
+            await loadDiscoverySnapshots()
         } catch {
             feedMessage = "HOME REFRESH FAILED: \(error.localizedDescription)"
         }
