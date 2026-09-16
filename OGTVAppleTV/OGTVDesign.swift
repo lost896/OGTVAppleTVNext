@@ -41,8 +41,7 @@ struct GlassPanel: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .background(OGTVTheme.panelStrong, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(Color.white.opacity(0.13), lineWidth: 1)

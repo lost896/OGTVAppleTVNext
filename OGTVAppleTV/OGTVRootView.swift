@@ -1,9 +1,9 @@
 import SwiftUI
 
 private enum OGTVDestination: Identifiable {
-    case title(MediaItem)
+    case title(MediaItem), resume(MediaItem)
     var id: String {
-        switch self { case .title(let item): return item.contentKey }
+        switch self { case .title(let item): return item.contentKey; case .resume(let item): return "resume:\(item.contentKey)" }
     }
 }
 
@@ -12,7 +12,6 @@ struct OGTVRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var destination: OGTVDestination?
     @State private var selectedTab = 0
-    @State private var searchText = ""
     @State private var showingSearch = false
 
     var body: some View {
@@ -21,7 +20,7 @@ struct OGTVRootView: View {
             switch selectedTab {
             case 1: CatalogExperience(kind: "movie", open: { destination = .title($0) })
             case 2: CatalogExperience(kind: "tv", open: { destination = .title($0) })
-            default: HomeExperience(open: { destination = .title($0) })
+            default: HomeExperience(open: { destination = .title($0) }, resume: { destination = .resume($0) })
             }
             VStack {
                 Spacer()
@@ -35,6 +34,7 @@ struct OGTVRootView: View {
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .title(let item): DetailExperience(item: item, close: { self.destination = nil })
+            case .resume(let item): DetailExperience(item: item, close: { self.destination = nil }, autoplay: true)
             }
         }
     }
@@ -71,7 +71,7 @@ struct OGTVRootView: View {
 private struct HomeExperience: View {
     @EnvironmentObject private var api: APIClient
     let open: (MediaItem) -> Void
-    @State private var heroIndex = 0
+    let resume: (MediaItem) -> Void
 
     private var heroItem: MediaItem? { api.resumeWatchingItem ?? api.recommendationItems.first }
     private var heroArt: [String] {
@@ -82,17 +82,19 @@ private struct HomeExperience: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             CinematicBackground(urls: heroArt, title: heroItem?.title ?? "OGTV")
+            GeometryReader { geometry in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 38) {
                     header
-                    hero
-                    if !api.previouslyWatchedItems.isEmpty { rail("CONTINUE WATCHING", api.previouslyWatchedItems) }
-                    rail("TRENDING NOW", api.recommendationItems)
-                    rail("RECENTLY ADDED", api.episodeItems)
+                    hero.frame(minHeight: geometry.size.height * 0.55, alignment: .bottom)
+                    if !api.previouslyWatchedItems.isEmpty { rail("Your unfinished stories", api.previouslyWatchedItems) }
+                    rail("Tonight deserves a great story", api.recommendationItems)
+                    rail("Fresh chapters", api.episodeItems)
                     Spacer(minLength: 160)
                 }
                 .padding(.horizontal, 72)
                 .padding(.top, 42)
+            }
             }
         }
     }
@@ -101,13 +103,13 @@ private struct HomeExperience: View {
         HStack {
             VStack(alignment: .leading, spacing: 6) {
                 Text("OGTV").font(.system(size: 18, weight: .black)).tracking(4).foregroundStyle(OGTVTheme.accent)
-                Text("Your world of film and television").font(.system(size: 25, weight: .semibold, design: .serif)).foregroundStyle(.white.opacity(0.9))
+                Text("A private cinema. A living library.").font(.system(size: 22, weight: .medium, design: .serif)).foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
             if api.databaseTotals.all > 0 {
                 Text("\(api.databaseTotals.all) TITLES").font(.system(size: 14, weight: .bold)).tracking(1.5).foregroundStyle(.white.opacity(0.58))
             }
-            Button { Task { await api.loadHome() } } label: { Image(systemName: "arrow.clockwise") }
+            Button { Task { await api.refreshAllHomeSnapshots() } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
         }
@@ -115,11 +117,12 @@ private struct HomeExperience: View {
 
     private var hero: some View {
         HStack(alignment: .bottom, spacing: 30) {
-            VStack(alignment: .leading, spacing: 18) {
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 18) {
                 Text(api.resumeWatchingItem == nil ? "FEATURED TONIGHT" : "CONTINUE WATCHING")
                     .font(.system(size: 15, weight: .black)).tracking(2.8).foregroundStyle(OGTVTheme.accent)
                 Text(heroItem?.title ?? "Welcome to OGTV")
-                    .font(.system(size: 64, weight: .bold, design: .serif)).lineLimit(2)
+                    .font(.system(size: 78, weight: .medium, design: .serif)).lineLimit(2).multilineTextAlignment(.trailing)
                 if let item = heroItem {
                     HStack(spacing: 10) {
                         if let year = item.year { MetadataPill(text: String(year)) }
@@ -127,12 +130,11 @@ private struct HomeExperience: View {
                         if let rating = item.rating { MetadataPill(text: String(format: "★ %.1f", rating), tint: .yellow) }
                     }
                     Text(item.overview.isEmpty ? "Ready when you are." : item.overview)
-                        .font(.system(size: 21)).foregroundStyle(.white.opacity(0.78)).lineLimit(3).frame(maxWidth: 980, alignment: .leading)
-                    Button { open(item) } label: { Label(api.resumeWatchingItem == nil ? "Explore" : "Resume", systemImage: api.resumeWatchingItem == nil ? "info.circle" : "play.fill") }
+                        .font(.system(size: 21)).foregroundStyle(.white.opacity(0.78)).lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: 760, alignment: .trailing)
+                    Button { if api.resumeWatchingItem == nil { open(item) } else { resume(item) } } label: { Label(api.resumeWatchingItem == nil ? "Enter the screening room" : "Continue your story", systemImage: api.resumeWatchingItem == nil ? "arrow.right" : "play.fill") }
                         .font(.system(size: 21, weight: .bold)).buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
                 }
             }
-            Spacer()
         }
         .frame(minHeight: 330, alignment: .bottom)
     }
@@ -154,8 +156,7 @@ private struct HomeExperience: View {
     }
 }
 
-private struct HomeCard: View {
-    @Environment(\.isFocused) private var focused
+struct HomeCard: View {
     let item: MediaItem
     let open: () -> Void
     var body: some View {
@@ -177,10 +178,19 @@ private struct HomeCard: View {
                 Text(item.title).font(.system(size: 17, weight: .semibold)).lineLimit(1).frame(width: 215, alignment: .leading)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PosterFocusStyle())
         .focusEffectDisabled()
-        .scaleEffect(focused ? 1.06 : 1)
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent : .clear, lineWidth: 3).padding(-5))
-        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: focused)
+    }
+}
+
+struct PosterFocusStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(focused ? 1.06 : 1)
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent : .clear, lineWidth: 2).padding(-5))
+            .shadow(color: focused ? OGTVTheme.accent.opacity(0.25) : .clear, radius: 18)
+            .brightness(configuration.isPressed ? -0.12 : 0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.8), value: focused)
     }
 }
