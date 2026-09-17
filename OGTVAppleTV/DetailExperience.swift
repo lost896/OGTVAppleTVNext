@@ -29,6 +29,7 @@ struct DetailExperience: View {
     @State private var seasonFocusTask: Task<Void, Never>?
     @State private var playbackTask: Task<Void, Never>?
     @State private var playbackFailure: String?
+    @State private var pendingRetry: (key: String, episode: EpisodeRecord?, position: Double)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: String?
     private var content: MediaItem { detail ?? item }
@@ -49,7 +50,12 @@ struct DetailExperience: View {
         .onExitCommand(perform: close)
         .onDisappear { seasonFocusTask?.cancel(); if player == nil && trailer == nil { playbackTask?.cancel() } }
         .fullScreenCover(item: $openedMovie) { movie in DetailExperience(item: movie, close: { openedMovie = nil }).environmentObject(api) }
-        .fullScreenCover(isPresented: Binding(get: { player != nil }, set: { if !$0 { stop() } })) {
+        .fullScreenCover(isPresented: Binding(get: { player != nil }, set: { if !$0 { stop() } }), onDismiss: {
+            if let retry = pendingRetry {
+                pendingRetry = nil
+                play(retry.key, episode: retry.episode, resumePosition: retry.position)
+            }
+        }) {
             if let player {
                 ZStack {
                 SystemPlayer(player: player, contentKey: playbackKey, subtitles: subtitles,
@@ -74,7 +80,7 @@ struct DetailExperience: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { pendingNext = nil; playbackLifecycle.suspend() }
+            if phase == .background { pendingNext = nil; pendingRetry = nil; playbackLifecycle.suspend() }
         }
         .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil; playbackLifecycle.end() } })) {
             if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
@@ -333,10 +339,8 @@ struct DetailExperience: View {
     private func retryPlayback() {
         guard let current = player else { return }
         let position = current.currentTime().seconds
-        let savedKey = playbackKey
-        let episode = activeEpisode
+        pendingRetry = (playbackKey, activeEpisode, position)
         stop()
-        play(savedKey, episode: episode, resumePosition: position)
     }
     private func nextEpisode() {
         guard let activeEpisode, let index = episodes.firstIndex(where: { $0.id == activeEpisode.id }) else { stop(); return }
