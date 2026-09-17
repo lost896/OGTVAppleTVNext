@@ -287,7 +287,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
             }
             if let item = player.currentItem {
                 itemObservers.append(NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemMediaSelectionDidChange, object: item, queue: .main
+                    forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, let group = self.nativeSubtitleGroup, self.nativeEnglishOption != nil,
