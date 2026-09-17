@@ -96,6 +96,10 @@ struct DetailExperience: View {
                             HStack(spacing: 16) {
                                 Button { play(content.contentKey) } label: { Label(resume.map { ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) } == true ? "Continue film" : "Start screening", systemImage: "play.fill") }
                                     .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                                    .contextMenu {
+                                        Button("Report missing artwork") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "artwork") } }
+                                        Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
+                                    }
                                 if resume != nil { Button("Restart") { play(content.contentKey, restart: true) }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
                                 if let url = URL(string: content.trailerURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                                     Button { trailer = AVPlayer(url: url); if let trailer { playbackLifecycle.begin { trailer.pause(); self.trailer = nil; close() }; playbackLifecycle.attach(trailer); trailer.play() } } label: { Label("Trailer", systemImage: "film") }
@@ -187,7 +191,14 @@ struct DetailExperience: View {
                     .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 20))
                     .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused == ep.id ? OGTVTheme.accent : .white.opacity(0.1), lineWidth: focused == ep.id ? 2 : 1))
             }.buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: ep.id)
-                .contextMenu { if !locked { Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } } } }
+                .contextMenu {
+                    if !locked {
+                        Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } }
+                        Button("Report playback problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "playback") } }
+                        Button("Report subtitle problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "subtitle") } }
+                    }
+                    Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
+                }
             if completed && !slim { Button { play(key(ep), episode: ep, restart: true) } label: { Label("Restart episode", systemImage: "arrow.counterclockwise") }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: watched.contains(ep.id))

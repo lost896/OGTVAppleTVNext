@@ -372,6 +372,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
             guard !failureReported else { return }
             failureReported = true
             save()
+            Task { await api.reportMaintenanceIssue(contentKey, issue: "playback") }
             onPlaybackFailure(message)
         }
 
@@ -486,10 +487,16 @@ struct SystemPlayer: UIViewControllerRepresentable {
                 let english = UIAction(title: "English", state: subtitlesEnabled ? .on : .off) { [weak self] _ in
                     Task { @MainActor in self?.setSubtitlesEnabled(true) }
                 }
+                let report = UIAction(title: "Report subtitle problem", image: UIImage(systemName: "exclamationmark.bubble")) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        await self.api.reportMaintenanceIssue(self.contentKey, issue: "subtitle")
+                    }
+                }
                 let menu = UIMenu(
                     title: "Subtitles · \(subtitlesEnabled ? "English" : "Off") · \(subtitle?.source ?? "Stream")",
                     image: UIImage(systemName: "captions.bubble"),
-                    children: [off, english]
+                    children: [off, english, report]
                 )
                 controller.transportBarCustomMenuItems = [menu]
             }
