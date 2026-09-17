@@ -47,6 +47,12 @@ struct OGTVRootView: View {
                 bottomBar
             }
         }
+        .onExitCommand {
+            // Home needs this too: its hero/rails do not share the catalog's
+            // focus binding. Back must explicitly request the visible dock.
+            guard destination == nil, !showingSearch else { return }
+            navigationFocus = .dock(selectedTab)
+        }
         .task { await api.loadHome() }
         .overlay {
             if api.loading, api.home == nil {
@@ -77,7 +83,12 @@ struct OGTVRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             returnFromSleep()
         }
-        .fullScreenCover(item: $destination) { destination in
+        .fullScreenCover(item: $destination, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                navigationFocus = .dock(selectedTab)
+            }
+        }) { destination in
             switch destination {
             case .title(let item): DetailExperience(item: item, close: { self.destination = nil })
             case .resume(let item):
@@ -111,6 +122,9 @@ struct OGTVRootView: View {
         }
         .sheet(isPresented: $showingSearch, onDismiss: {
             if let item = pendingSearchItem { destination = .title(item); pendingSearchItem = nil }
+            else {
+                Task { @MainActor in await Task.yield(); navigationFocus = .dock(4) }
+            }
         }) {
             SearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
                 .environmentObject(api)

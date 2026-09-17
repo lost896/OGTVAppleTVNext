@@ -58,7 +58,13 @@ struct CollectionsExperience: View {
             }
         }
         .task { await load() }
-        .fullScreenCover(item: $selected, onDismiss: { Task { await load() } }) { group in
+        .fullScreenCover(item: $selected, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                navigationFocus.wrappedValue = .dock(3)
+                await load()
+            }
+        }) { group in
             CollectionWorldExperience(group: group, close: { selected = nil }).environmentObject(api)
         }
     }
