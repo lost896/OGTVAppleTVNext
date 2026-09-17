@@ -70,9 +70,9 @@ struct OGTVArtwork: View {
             OGTVTheme.background
             if let image {
                 Image(uiImage: image)
-                    .id(ObjectIdentifier(image))
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
+                    .id(ObjectIdentifier(image))
                     .transition(.opacity.animation(.easeOut(duration: 0.3)))
             } else if failed {
                 VStack(spacing: 12) {
