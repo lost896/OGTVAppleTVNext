@@ -28,6 +28,8 @@ struct DetailExperience: View {
     @State private var seasonTargetEpisode: String?
     @State private var seasonFocusTask: Task<Void, Never>?
     @State private var playbackTask: Task<Void, Never>?
+    @State private var playbackFailure: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: String?
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
@@ -45,21 +47,36 @@ struct DetailExperience: View {
         }
         .task(id: item.contentKey) { await prepare() }
         .onExitCommand(perform: close)
-        .onDisappear { seasonFocusTask?.cancel() }
+        .onDisappear { seasonFocusTask?.cancel(); if player == nil && trailer == nil { playbackTask?.cancel() } }
         .fullScreenCover(item: $openedMovie) { movie in DetailExperience(item: movie, close: { openedMovie = nil }).environmentObject(api) }
         .fullScreenCover(isPresented: Binding(get: { player != nil }, set: { if !$0 { stop() } })) {
             if let player {
+                ZStack {
                 SystemPlayer(player: player, contentKey: playbackKey, subtitles: subtitles,
                     mediaTitle: activeEpisode.map { "\(content.title) — \($0.title)" } ?? content.title,
                     mediaDescription: activeEpisode?.description ?? content.overview,
                     mediaArtworkURL: activeEpisode?.thumbnailURL ?? content.poster,
-                    onPlaybackEnded: nextEpisode).environmentObject(api).ignoresSafeArea()
+                    onPlaybackEnded: nextEpisode,
+                    onPlaybackFailure: { message in player.pause(); playbackFailure = message })
+                    .id(ObjectIdentifier(player)).environmentObject(api).ignoresSafeArea()
+                if let playbackFailure {
+                    VStack(spacing: 22) {
+                        Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(OGTVTheme.accent)
+                        Text("Let’s reconnect").font(.system(size: 34, weight: .semibold, design: .serif))
+                        Text(playbackFailure).font(.system(size: 21)).multilineTextAlignment(.center).frame(maxWidth: 680)
+                        HStack(spacing: 18) {
+                            Button("Retry playback") { retryPlayback() }.buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                            Button("Return to details") { stop() }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                        }
+                    }.padding(44).background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 26))
+                }
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { pendingNext = nil; playbackLifecycle.suspend() }
         }
-        .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil; playbackLifecycle.end() } })) {
             if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
         }
     }
@@ -77,11 +94,11 @@ struct DetailExperience: View {
                             facts
                             Text(content.overview).font(.system(size: 21)).lineLimit(4).foregroundStyle(.white.opacity(0.82))
                             HStack(spacing: 16) {
-                                Button { play(content.contentKey) } label: { Label(resume == nil ? "Start screening" : "Continue film", systemImage: "play.fill") }
+                                Button { play(content.contentKey) } label: { Label(resume.map { ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) } == true ? "Continue film" : "Start screening", systemImage: "play.fill") }
                                     .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
                                 if resume != nil { Button("Restart") { play(content.contentKey, restart: true) }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
                                 if let url = URL(string: content.trailerURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                                    Button { trailer = AVPlayer(url: url); trailer?.play() } label: { Label("Trailer", systemImage: "film") }
+                                    Button { trailer = AVPlayer(url: url); if let trailer { playbackLifecycle.begin { trailer.pause(); self.trailer = nil; close() }; playbackLifecycle.attach(trailer); trailer.play() } } label: { Label("Trailer", systemImage: "film") }
                                         .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
                                 }
                             }
@@ -173,6 +190,8 @@ struct DetailExperience: View {
                 .contextMenu { if !locked { Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } } } }
             if completed && !slim { Button { play(key(ep), episode: ep, restart: true) } label: { Label("Restart episode", systemImage: "arrow.counterclockwise") }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: watched.contains(ep.id))
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: expanded.contains(ep.id))
         .onMoveCommand { direction in
             if direction == .left { switchSeason(-1, from: ep) }
             else if direction == .right { switchSeason(1, from: ep) }
@@ -240,7 +259,10 @@ struct DetailExperience: View {
                 if let history = try? await api.loadWatchHistory(for: content.contentKey) {
                     for entry in history where entry.completed || (entry.durationSeconds > 0 && entry.positionSeconds / entry.durationSeconds >= 0.9) {
                         let parts = entry.episodeKey?.split(separator: ":") ?? []
-                        if parts.count == 3, let s = Int(parts[1]), let e = Int(parts[2]), let ep = episodes.first(where: { $0.season == s && $0.episode == e }) { watched.insert(ep.id) }
+                        if parts.count >= 2,
+                           let s = Int(parts[parts.count - 2].replacingOccurrences(of: "s", with: "")),
+                           let e = Int(parts[parts.count - 1].replacingOccurrences(of: "e", with: "")),
+                           let ep = episodes.first(where: { $0.season == s && $0.episode == e }) { watched.insert(ep.id) }
                     }
                 }
                 var target: EpisodeRecord?
@@ -252,9 +274,10 @@ struct DetailExperience: View {
                         ? episodes.dropFirst(current + 1).first(where: \.isPlaybackAvailable)
                         : episodes[current]
                 }
+                if target?.isPlaybackAvailable == false { target = nil }
                 target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
                 season = target?.season ?? 1; focused = target?.id
-                if autoplay, let target { play(key(target), episode: target) }
+                if autoplay, let target, target.isPlaybackAvailable { play(key(target), episode: target) }
             } else {
                 resume = try? await api.loadWatchProgress(content.contentKey)
                 collection = try? await api.loadMovieCollection(content.contentKey)
@@ -262,8 +285,8 @@ struct DetailExperience: View {
             }
         } catch { self.error = error.localizedDescription }
     }
-    private func play(_ key: String, episode: EpisodeRecord? = nil, restart: Bool = false) {
-        guard !loading else { return }; loading = true; error = nil
+    private func play(_ key: String, episode: EpisodeRecord? = nil, restart: Bool = false, resumePosition: Double? = nil) {
+        guard !loading else { return }; loading = true; error = nil; playbackFailure = nil
         playbackLifecycle.begin { stop(); close() }
         playbackTask = Task {
             defer { loading = false }
@@ -274,16 +297,18 @@ struct DetailExperience: View {
                 let progress = try? await saved
                 try Task.checkCancellation()
                 let newPlayer = try makePlaybackPlayer(response: resolved)
-                if !restart, let progress, progress.positionSeconds > 5, progress.durationSeconds <= 0 || progress.positionSeconds < progress.durationSeconds * 0.9 { await newPlayer.seek(to: CMTime(seconds: progress.positionSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
+                let seekPosition = resumePosition ?? progress.flatMap { ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) ? $0.positionSeconds : nil }
+                if !restart, let seekPosition, seekPosition.isFinite, seekPosition > 0 { await newPlayer.seek(to: CMTime(seconds: seekPosition, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
                 try Task.checkCancellation()
                 playbackKey = key; activeEpisode = episode; subtitles = resolved.subtitles; player = newPlayer
                 playbackLifecycle.attach(newPlayer)
                 newPlayer.play()
-            } catch is CancellationError { playbackLifecycle.end() }
+            } catch is CancellationError { }
             catch { playbackLifecycle.end(); self.error = error.localizedDescription }
         }
     }
     private func stop() {
+        playbackFailure = nil
         playbackTask?.cancel()
         playbackTask = nil
         playbackLifecycle.end()
@@ -293,6 +318,14 @@ struct DetailExperience: View {
         let savedKey = playbackKey
         Task { await api.saveWatchProgress(savedKey, position: position, duration: duration) }
         destroyPlaybackPlayer(&player)
+    }
+    private func retryPlayback() {
+        guard let current = player else { return }
+        let position = current.currentTime().seconds
+        let savedKey = playbackKey
+        let episode = activeEpisode
+        stop()
+        play(savedKey, episode: episode, resumePosition: position)
     }
     private func nextEpisode() {
         guard let activeEpisode, let index = episodes.firstIndex(where: { $0.id == activeEpisode.id }) else { stop(); return }

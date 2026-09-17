@@ -57,6 +57,7 @@ func makePlaybackPlayer(response: PlaybackResponse) throws -> AVPlayer {
     // AVPlayer pause and resume from the previous decodable keyframe.
     item.preferredForwardBufferDuration = 60
     let player = AVPlayer(playerItem: item)
+    player.appliesMediaSelectionCriteriaAutomatically = false
     player.automaticallyWaitsToMinimizeStalling = true
     return player
 }
@@ -78,10 +79,8 @@ func reliablePlaybackDuration(for player: AVPlayer) -> Double {
         let end = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
         if end.isFinite, end > 0 { return end }
     }
-    if let range = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
-        let end = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
-        if end.isFinite, end > 0 { return end }
-    }
+    // Buffered data is not the full duration; using it can mark a title watched
+    // merely because playback has reached the end of the current buffer.
     return 0
 }
 
@@ -94,17 +93,16 @@ struct SystemPlayer: UIViewControllerRepresentable {
     var mediaDescription: String = ""
     var mediaArtworkURL: String = ""
     var onPlaybackEnded: () -> Void = {}
+    var onPlaybackFailure: (String) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             api: api,
             player: player,
             contentKey: contentKey,
-            subtitle: subtitles.first(where: { track in
-                let language = track.language?.lowercased() ?? ""
-                return language == "en" || language == "eng" || language.hasPrefix("en-") || track.label.lowercased().contains("english")
-            }),
-            onPlaybackEnded: onPlaybackEnded
+            subtitle: subtitles.first(where: { $0.isEnglish && $0.source == "provider" }) ?? subtitles.first(where: \.isEnglish),
+            onPlaybackEnded: onPlaybackEnded,
+            onPlaybackFailure: onPlaybackFailure
         )
     }
 
@@ -161,7 +159,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
 
     private func applyDisplayMetadata() {
         guard let item = player.currentItem else { return }
-        var metadata: [AVMetadataItem] = []
+        var metadata = item.externalMetadata.filter { $0.identifier == .commonIdentifierArtwork }
         if !mediaTitle.isEmpty {
             let titleItem = AVMutableMetadataItem()
             titleItem.identifier = .commonIdentifierTitle
@@ -203,24 +201,21 @@ struct SystemPlayer: UIViewControllerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject {
-        private struct SubtitleCue {
-            let start: Double
-            let end: Double
-            let text: String
-        }
-
         private let api: APIClient
         private let player: AVPlayer
         private let contentKey: String
         private let subtitle: PlaybackSubtitle?
         private let onPlaybackEnded: () -> Void
+        private let onPlaybackFailure: (String) -> Void
+        private var failureReported = false
+        private var stallTask: Task<Void, Never>?
         private var timeObserver: Any?
         private var subtitleTimeObserver: Any?
         private var statusObservation: NSKeyValueObservation?
         private var itemStatusObservation: NSKeyValueObservation?
         private var itemObservers: [NSObjectProtocol] = []
         private var subtitleLoadTask: Task<Void, Never>?
-        private var subtitleCues: [SubtitleCue] = []
+        private var subtitleCues: [CaptionCue] = []
         private var subtitlesEnabled: Bool
         private weak var playerController: AVPlayerViewController?
         private weak var subtitleLabel: UILabel?
@@ -233,15 +228,18 @@ struct SystemPlayer: UIViewControllerRepresentable {
             player: AVPlayer,
             contentKey: String,
             subtitle: PlaybackSubtitle?,
-            onPlaybackEnded: @escaping () -> Void
+            onPlaybackEnded: @escaping () -> Void,
+            onPlaybackFailure: @escaping (String) -> Void
         ) {
             self.api = api
             self.player = player
             self.contentKey = contentKey
             self.subtitle = subtitle
             self.onPlaybackEnded = onPlaybackEnded
+            self.onPlaybackFailure = onPlaybackFailure
             let defaults = UserDefaults.standard
-            self.subtitlesEnabled = defaults.object(forKey: "ogtv.subtitles.enabled") as? Bool ?? false
+            self.subtitlesEnabled = defaults.object(forKey: "ogtv.subtitles.enabled.\(contentKey)") as? Bool
+                ?? defaults.object(forKey: "ogtv.subtitles.enabled") as? Bool ?? false
         }
 
         func installSubtitleOverlay(in controller: AVPlayerViewController) {
@@ -283,9 +281,23 @@ struct SystemPlayer: UIViewControllerRepresentable {
                 Task { @MainActor in
                     guard let self else { return }
                     if change.oldValue == .playing, change.newValue == .paused { self.save() }
+                    if change.newValue == .playing || change.newValue == .paused { self.stallTask?.cancel() }
+                    if change.newValue == .waitingToPlayAtSpecifiedRate { self.monitorStall() }
                 }
             }
             if let item = player.currentItem {
+                itemObservers.append(NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemMediaSelectionDidChange, object: item, queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, let group = self.nativeSubtitleGroup, self.nativeEnglishOption != nil,
+                              let item = self.player.currentItem else { return }
+                        self.subtitlesEnabled = item.currentMediaSelection.selectedMediaOption(in: group) != nil
+                        UserDefaults.standard.set(self.subtitlesEnabled, forKey: "ogtv.subtitles.enabled.\(self.contentKey)")
+                        self.renderSubtitle()
+                        self.updateSubtitleMenu()
+                    }
+                })
                 itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
                     switch observedItem.status {
                     case .readyToPlay:
@@ -296,6 +308,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
                         }
                     case .failed:
                         playbackLogger.error("AVPlayerItem failed for \(self.contentKey, privacy: .public): \(observedItem.error?.localizedDescription ?? "unknown error", privacy: .public)")
+                        Task { @MainActor [weak self] in self?.reportFailure("The stream could not be loaded. Retry to request a fresh playback link.") }
                     case .unknown:
                         playbackLogger.debug("AVPlayerItem status unknown for \(self.contentKey, privacy: .public)")
                     @unknown default:
@@ -318,9 +331,10 @@ struct SystemPlayer: UIViewControllerRepresentable {
                     forName: .AVPlayerItemFailedToPlayToEndTime,
                     object: item,
                     queue: .main
-                ) { notification in
+                ) { [weak self] notification in
                     let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
                     playbackLogger.error("Playback failed to end: \(error?.localizedDescription ?? "unknown error", privacy: .public)")
+                    Task { @MainActor in self?.reportFailure("The stream disconnected. Retry to continue from your saved position.") }
                 })
                 itemObservers.append(NotificationCenter.default.addObserver(
                     forName: .AVPlayerItemPlaybackStalled,
@@ -354,9 +368,25 @@ struct SystemPlayer: UIViewControllerRepresentable {
             Task { await api.saveWatchProgress(contentKey, position: position, duration: duration) }
         }
 
+        private func reportFailure(_ message: String) {
+            guard !failureReported else { return }
+            failureReported = true
+            save()
+            onPlaybackFailure(message)
+        }
+
+        private func monitorStall() {
+            guard stallTask == nil || stallTask?.isCancelled == true else { return }
+            stallTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(25)) } catch { return }
+                guard let self, !Task.isCancelled, self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                self.reportFailure("The stream has stopped buffering. Retry to renew the connection without starting over.")
+            }
+        }
+
         private func disableSubtitles(on item: AVPlayerItem) async {
             do {
-                guard let group = try await item.asset.loadMediaSelectionGroup(for: .legible) else {
+                guard let group = try await item.asset.loadMediaSelectionGroup(for: .legible), player.currentItem === item else {
                     return
                 }
                 nativeSubtitleGroup = group
@@ -392,13 +422,14 @@ struct SystemPlayer: UIViewControllerRepresentable {
                            (200..<300).contains(response.statusCode),
                            data != lastData,
                            let text = String(data: data, encoding: .utf8) {
-                            let cues = Self.parseWebVTT(text)
+                            let cues = CaptionTimeline.parse(text)
                             if !cues.isEmpty {
                                 self?.subtitleCues = cues
                                 self?.renderSubtitle()
                                 lastData = data
                                 hasLoggedFailure = false
                                 playbackLogger.info("Loaded \(cues.count) current subtitle cues for \(self?.contentKey ?? "unknown", privacy: .public)")
+                                return // Freeze cues for this session; never change timing mid-film.
                             }
                         }
                     } catch {
@@ -416,46 +447,6 @@ struct SystemPlayer: UIViewControllerRepresentable {
             }
         }
 
-        private static func parseWebVTT(_ source: String) -> [SubtitleCue] {
-            let normalized = source
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-            let tagPattern = try? NSRegularExpression(pattern: "<[^>]+>")
-            return normalized.components(separatedBy: "\n\n").compactMap { block in
-                let lines = block.components(separatedBy: "\n")
-                guard let timingIndex = lines.firstIndex(where: { $0.contains("-->") }) else { return nil }
-                let timing = lines[timingIndex].components(separatedBy: "-->")
-                guard timing.count == 2,
-                      let start = parseTimestamp(timing[0]),
-                      let end = parseTimestamp(timing[1].split(separator: " ").first.map(String.init) ?? timing[1]) else { return nil }
-                let rawText = lines.dropFirst(timingIndex + 1).joined(separator: "\n")
-                let range = NSRange(rawText.startIndex..<rawText.endIndex, in: rawText)
-                let withoutTags = tagPattern?.stringByReplacingMatches(
-                    in: rawText,
-                    options: [],
-                    range: range,
-                    withTemplate: ""
-                ) ?? rawText
-                let text = withoutTags
-                    .replacingOccurrences(of: "&amp;", with: "&")
-                    .replacingOccurrences(of: "&lt;", with: "<")
-                    .replacingOccurrences(of: "&gt;", with: ">")
-                    .replacingOccurrences(of: "&nbsp;", with: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty, end > start else { return nil }
-                return SubtitleCue(start: start, end: end, text: text)
-            }.sorted { $0.start < $1.start }
-        }
-
-        private static func parseTimestamp(_ value: String) -> Double? {
-            let parts = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: ",", with: ".")
-                .split(separator: ":")
-            guard parts.count == 2 || parts.count == 3 else { return nil }
-            let values = parts.compactMap { Double($0) }
-            guard values.count == parts.count else { return nil }
-            return values.count == 3 ? values[0] * 3600 + values[1] * 60 + values[2] : values[0] * 60 + values[1]
-        }
 
         private func renderSubtitle() {
             guard subtitlesEnabled, nativeEnglishOption == nil, !subtitleCues.isEmpty else {
@@ -467,29 +458,18 @@ struct SystemPlayer: UIViewControllerRepresentable {
                 subtitleLabel?.isHidden = true
                 return
             }
-            var low = 0
-            var high = subtitleCues.count
-            while low < high {
-                let middle = (low + high) / 2
-                if subtitleCues[middle].end < timeline { low = middle + 1 }
-                else { high = middle }
-            }
-            guard low < subtitleCues.count else {
+            guard let text = CaptionTimeline.text(at: timeline, cues: subtitleCues) else {
                 subtitleLabel?.isHidden = true
                 return
             }
-            let cue = subtitleCues[low]
-            guard timeline >= cue.start, timeline <= cue.end else {
-                subtitleLabel?.isHidden = true
-                return
-            }
-            subtitleLabel?.text = "  \(cue.text)  "
+            subtitleLabel?.text = text
             subtitleLabel?.isHidden = false
         }
 
         private func setSubtitlesEnabled(_ enabled: Bool) {
             subtitlesEnabled = enabled
             UserDefaults.standard.set(enabled, forKey: "ogtv.subtitles.enabled")
+            UserDefaults.standard.set(enabled, forKey: "ogtv.subtitles.enabled.\(contentKey)")
             if let group = nativeSubtitleGroup {
                 player.currentItem?.select(enabled ? nativeEnglishOption : nil, in: group)
             }
@@ -507,7 +487,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
                     Task { @MainActor in self?.setSubtitlesEnabled(true) }
                 }
                 let menu = UIMenu(
-                    title: "Subtitles · \(subtitlesEnabled ? "English" : "Off")",
+                    title: "Subtitles · \(subtitlesEnabled ? "English" : "Off") · \(subtitle?.source ?? "Stream")",
                     image: UIImage(systemName: "captions.bubble"),
                     children: [off, english]
                 )
@@ -516,6 +496,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
         }
 
         func stop() {
+            stallTask?.cancel()
             if let timeObserver { player.removeTimeObserver(timeObserver) }
             if let subtitleTimeObserver { player.removeTimeObserver(subtitleTimeObserver) }
             subtitleLoadTask?.cancel()

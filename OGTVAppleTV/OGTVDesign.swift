@@ -17,6 +17,7 @@ struct OGTVRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .focusEffectDisabled()
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent.opacity(0.85) : .clear, lineWidth: 2))
             .brightness(configuration.isPressed ? -0.1 : 0)
             .shadow(color: focused ? OGTVTheme.accent.opacity(0.18) : .clear, radius: 10)
             .animation(.easeOut(duration: 0.18), value: focused)
@@ -46,6 +47,7 @@ struct OGTVFocusStyle: ButtonStyle {
             .shadow(color: focused ? OGTVTheme.accent.opacity(0.32) : .clear, radius: 18, y: 7)
             .brightness(configuration.isPressed ? -0.12 : 0)
             .animation(.spring(response: 0.25, dampingFraction: 0.78), value: focused)
+            .focusEffectDisabled()
     }
 }
 

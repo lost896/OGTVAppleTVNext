@@ -29,15 +29,24 @@ final class OGTVArtworkPipeline: ObservableObject {
 
         let session = session
         let task = Task<UIImage, Error> {
-            var request = URLRequest(url: url)
-            request.cachePolicy = .returnCacheDataElseLoad
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  let image = UIImage(data: data) else {
-                throw URLError(.cannotDecodeContentData)
+            for attempt in 0..<3 {
+                do {
+                    var request = URLRequest(url: url)
+                    request.cachePolicy = attempt == 0 ? .returnCacheDataElseLoad : .reloadIgnoringLocalCacheData
+                    let (data, response) = try await session.data(for: request)
+                    guard let http = response as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode),
+                          let image = UIImage(data: data) else {
+                        session.configuration.urlCache?.removeCachedResponse(for: request)
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    return image
+                } catch {
+                    if attempt == 2 { throw error }
+                    try await Task.sleep(for: .milliseconds(350 * (attempt + 1)))
+                }
             }
-            return image
+            throw URLError(.cannotDecodeContentData)
         }
         inFlight[url] = task
         defer { inFlight[url] = nil }
@@ -51,6 +60,7 @@ struct OGTVArtwork: View {
     @EnvironmentObject private var api: APIClient
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var imageTitle = ""
     let url: String
     let title: String
     var contentMode: ContentMode = .fill
@@ -60,6 +70,7 @@ struct OGTVArtwork: View {
             OGTVTheme.background
             if let image {
                 Image(uiImage: image)
+                    .id(ObjectIdentifier(image))
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .transition(.opacity.animation(.easeOut(duration: 0.3)))
@@ -80,13 +91,16 @@ struct OGTVArtwork: View {
             }
         }
         .task(id: url) {
-            image = nil
+            // Keep the previous artwork while loading another image of the
+            // same title, but never show a different title's recycled poster.
+            if imageTitle != title { image = nil }
             failed = false
             guard let resolved = api.artworkURL(url) else { failed = true; return }
             do {
                 let loaded = try await OGTVArtworkPipeline.shared.image(for: resolved)
                 try Task.checkCancellation()
                 image = loaded
+                imageTitle = title
             }
             catch is CancellationError { }
             catch { failed = true }
@@ -95,6 +109,7 @@ struct OGTVArtwork: View {
 }
 
 struct CinematicBackground: View {
+    @EnvironmentObject private var api: APIClient
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("ogtv.background.motion") private var motionEnabled = true
     @AppStorage("ogtv.background.interval") private var interval = 40.0
@@ -116,8 +131,7 @@ struct CinematicBackground: View {
                 OGTVArtwork(url: url, title: title)
                     .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.015))
                     .offset(x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20), y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10))
-                    .animation(.easeInOut(duration: 22), value: drift)
-                    .id(url)
+                    .animation(.easeInOut(duration: max(interval, 30)), value: drift)
                     .transition(.opacity.animation(.easeInOut(duration: 1.4)))
             }
             LinearGradient(
@@ -132,8 +146,11 @@ struct CinematicBackground: View {
             drift = false
             guard !usable.isEmpty else { return }
             while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 22)) { drift.toggle() }
-                try? await Task.sleep(for: .seconds(max(interval, 24)))
+                withAnimation(.easeInOut(duration: max(interval, 30))) { drift.toggle() }
+                if usable.count > 1, let next = api.artworkURL(usable[(index + 1) % usable.count]) {
+                    Task { _ = try? await OGTVArtworkPipeline.shared.image(for: next) }
+                }
+                try? await Task.sleep(for: .seconds(max(interval, 30)))
                 guard !Task.isCancelled, usable.count > 1 else { continue }
                 withAnimation(.easeInOut(duration: 1.4)) { index = (index + 1) % usable.count }
             }

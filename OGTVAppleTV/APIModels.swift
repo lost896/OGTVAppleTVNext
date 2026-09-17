@@ -68,6 +68,10 @@ struct PlaybackSubtitle: Decodable, Identifiable, Sendable {
     let language: String?
     let source: String?
     var id: String { "\(language ?? label):\(url)" }
+    var isEnglish: Bool {
+        let code = language?.lowercased() ?? ""
+        return code == "en" || code == "eng" || code.hasPrefix("en-") || label.lowercased().contains("english")
+    }
 
     enum CodingKeys: String, CodingKey {
         case url, label, language, source, name, src
@@ -97,6 +101,60 @@ struct PlaybackSubtitle: Decodable, Identifiable, Sendable {
             ?? box.decodeIfPresent(String.self, forKey: .name)
             ?? language
             ?? "Subtitles"
+    }
+}
+
+// Foundation-only policy shared with unit tests. End times need not be sorted:
+// overlapping dialogue is valid WebVTT and must not disappear during a seek.
+struct CaptionCue: Equatable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+enum CaptionTimeline {
+    static func timestamp(_ value: String) -> Double? {
+        let parts = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".").split(separator: ":")
+        guard (2...3).contains(parts.count) else { return nil }
+        let values = parts.compactMap { Double($0) }
+        guard values.count == parts.count, values.allSatisfy({ $0.isFinite && $0 >= 0 }),
+              values.last! < 60, (parts.count == 2 || values[1] < 60) else { return nil }
+        return values.reduce(0) { $0 * 60 + $1 }
+    }
+
+    static func parse(_ source: String) -> [CaptionCue] {
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return normalized.components(separatedBy: "\n\n").compactMap { block in
+            let lines = block.components(separatedBy: "\n")
+            guard let index = lines.firstIndex(where: { $0.contains("-->") }) else { return nil }
+            let times = lines[index].components(separatedBy: "-->")
+            guard times.count == 2, let start = timestamp(times[0]),
+                  let endToken = times[1].split(whereSeparator: { $0.isWhitespace }).first,
+                  let end = timestamp(String(endToken)), end > start else { return nil }
+            let text = lines.dropFirst(index + 1).joined(separator: "\n")
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return CaptionCue(start: start, end: end, text: text)
+        }.sorted { $0.start < $1.start }
+    }
+
+    static func text(at time: Double, cues: [CaptionCue]) -> String? {
+        guard time.isFinite else { return nil }
+        let active = cues.prefix(while: { $0.start <= time }).filter { time < $0.end }
+        let lines = active.map(\.text)
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+}
+
+enum ViewingProgressPolicy {
+    static func canResume(position: Double, duration: Double) -> Bool {
+        position.isFinite && position > 5 && (duration <= 0 || position < duration * 0.9)
     }
 }
 

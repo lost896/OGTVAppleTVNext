@@ -9,6 +9,7 @@ struct CatalogExperience: View {
     @Binding var lastFocusedCard: String?
     let returnRequest: Int
     @State private var sortByRating = false
+    @State private var resetRequest = 0
 
     private var items: [MediaItem] {
         kind == "movie" ? api.movieItems : api.tvItems
@@ -21,7 +22,7 @@ struct CatalogExperience: View {
                 HStack(alignment: .bottom) {
                     SectionHeading(eyebrow: "LIBRARY", title: kind == "movie" ? "Movies" : "Series", trailing: "\(items.count) OF \(api.catalogTotal(kind: kind))")
                     Spacer()
-                }
+                }.id("catalog-top")
                 Text(sortByRating ? "The highest rated stories in your library" : "Hold Select on a poster to shape your collection")
                     .font(.system(size: 19)).foregroundStyle(OGTVTheme.textSecondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
@@ -63,17 +64,23 @@ struct CatalogExperience: View {
                 navigationFocus.wrappedValue = .card(key)
             }
         }
+        .onChange(of: resetRequest) { _, _ in
+            proxy.scrollTo("catalog-top", anchor: .top)
+            lastFocusedCard = items.first?.contentKey
+            if let key = items.first?.contentKey { navigationFocus.wrappedValue = .card(key) }
+        }
         .contextMenu {
             Button(sortByRating ? "Default order" : "Best rated") {
                 sortByRating.toggle()
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: sortByRating, minimumRating: nil, year: nil, genre: nil) }
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: sortByRating, minimumRating: nil, year: nil, genre: nil); resetRequest += 1 }
             }
             Button("Only highly rated: 7 and up") {
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: true, minimumRating: 7, year: nil, genre: nil) }
+                sortByRating = true
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: true, minimumRating: 7, year: nil, genre: nil); resetRequest += 1 }
             }
             Button("Reset filters") {
                 sortByRating = false
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: false, minimumRating: nil, year: nil, genre: nil) }
+                Task { await api.applyCatalogQuery(kind: kind, bestRated: false, minimumRating: nil, year: nil, genre: nil); resetRequest += 1 }
             }
         }
         }
