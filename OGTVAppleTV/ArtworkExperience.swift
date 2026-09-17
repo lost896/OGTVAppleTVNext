@@ -90,7 +90,7 @@ struct OGTVArtwork: View {
                 ProgressView().tint(OGTVTheme.accent)
             }
         }
-        .task(id: url) {
+        .task(id: api.artworkURL(url)) {
             // Keep the previous artwork while loading another image of the
             // same title, but never show a different title's recycled poster.
             if imageTitle != title { image = nil }
@@ -103,7 +103,7 @@ struct OGTVArtwork: View {
                 imageTitle = title
             }
             catch is CancellationError { }
-            catch { failed = true }
+            catch { if !Task.isCancelled { failed = true } }
         }
     }
 }
