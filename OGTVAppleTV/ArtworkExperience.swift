@@ -71,6 +71,7 @@ struct OGTVArtwork: View {
             if let image {
                 Image(uiImage: image)
                     .resizable()
+                    .interpolation(.high)
                     .aspectRatio(contentMode: contentMode)
                     .id(ObjectIdentifier(image))
                     .transition(.opacity.animation(.easeOut(duration: 0.3)))

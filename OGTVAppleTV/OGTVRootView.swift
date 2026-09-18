@@ -17,6 +17,8 @@ struct OGTVRootView: View {
     @EnvironmentObject private var api: APIClient
     @EnvironmentObject private var playbackLifecycle: PlaybackLifecycle
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.resetFocus) private var resetFocus
+    @Namespace private var browsingFocusScope
     @State private var destination: OGTVDestination?
     @State private var selectedTab = 0
     @State private var showingSearch = false
@@ -51,7 +53,13 @@ struct OGTVRootView: View {
             // Home needs this too: its hero/rails do not share the catalog's
             // focus binding. Back must explicitly request the visible dock.
             guard destination == nil, !showingSearch else { return }
-            navigationFocus = .dock(selectedTab)
+            focusBottomBar(selectedTab)
+        }
+        .focusScope(browsingFocusScope)
+        .onChange(of: navigationFocus) { _, target in
+            if case .dock = target {
+                Task { @MainActor in await Task.yield(); resetFocus(in: browsingFocusScope) }
+            }
         }
         .task { await api.loadHome() }
         .overlay {
@@ -86,7 +94,7 @@ struct OGTVRootView: View {
         .fullScreenCover(item: $destination, onDismiss: {
             Task { @MainActor in
                 await Task.yield()
-                navigationFocus = .dock(selectedTab)
+                focusBottomBar(selectedTab)
             }
         }) { destination in
             switch destination {
@@ -110,11 +118,13 @@ struct OGTVRootView: View {
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()
                 .focused($navigationFocus, equals: .dock(4))
+                .prefersDefaultFocus(navigationFocus == .dock(4), in: browsingFocusScope)
         }
         .padding(14)
         .ogtvGlass(cornerRadius: 24)
         .padding(.horizontal, 52)
         .padding(.bottom, 22)
+        .focusSection()
         .onMoveCommand { direction in
             if direction == .up, (1...3).contains(selectedTab) {
                 returnToLibrary += 1
@@ -123,10 +133,10 @@ struct OGTVRootView: View {
         .sheet(isPresented: $showingSearch, onDismiss: {
             if let item = pendingSearchItem { destination = .title(item); pendingSearchItem = nil }
             else {
-                Task { @MainActor in await Task.yield(); navigationFocus = .dock(4) }
+                Task { @MainActor in await Task.yield(); focusBottomBar(4) }
             }
         }) {
-            SearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
+            NativeSearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
                 .environmentObject(api)
         }
     }
@@ -139,6 +149,12 @@ struct OGTVRootView: View {
         .buttonStyle(OGTVFocusStyle(prominent: selectedTab == index))
         .focusEffectDisabled()
         .focused($navigationFocus, equals: .dock(index))
+        .prefersDefaultFocus(navigationFocus == .dock(index), in: browsingFocusScope)
+    }
+
+    private func focusBottomBar(_ index: Int) {
+        navigationFocus = .dock(index)
+        Task { @MainActor in await Task.yield(); resetFocus(in: browsingFocusScope) }
     }
 
     private func returnFromSleep() {

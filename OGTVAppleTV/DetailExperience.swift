@@ -153,18 +153,18 @@ struct DetailExperience: View {
 
     private var seasonDeck: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: -38) {
+            HStack(alignment: .bottom, spacing: -24) {
                 ForEach(seasons, id: \.self) { value in
                     Button { season = value; focused = visible.first?.id } label: {
                         ZStack(alignment: .bottomLeading) {
-                            poster(content.metadata.seasons.first(where: { $0.season == value })?.poster ?? content.poster, width: season == value ? 210 : 165, height: season == value ? 310 : 265)
+                            poster(content.metadata.seasons.first(where: { $0.season == value })?.poster ?? content.poster, width: 195, height: 292)
                             Text("SEASON \(value)").font(.system(size: 16, weight: .black)).padding(16).shadow(radius: 5)
                         }
                         .overlay(RoundedRectangle(cornerRadius: 20).stroke(season == value ? OGTVTheme.accent : .clear, lineWidth: 2))
                         .overlay(alignment: .topTrailing) { if completeSeason(value) { Image(systemName: "checkmark.circle.fill").font(.system(size: 28)).foregroundStyle(OGTVTheme.success).padding(12) } }
-                        .rotation3DEffect(.degrees(season == value ? 0 : -16), axis: (x: 0, y: 1, z: 0))
+                        .offset(y: season == value ? -12 : 0)
                     }
-                    .buttonStyle(PosterFocusStyle()).focusEffectDisabled().focused($focused, equals: "season-\(value)")
+                    .buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: "season-\(value)")
                     .zIndex(season == value ? 100 : Double(value))
                     .contextMenu { Button(completeSeason(value) ? "Mark season unwatched" : "Mark season watched") { let state = !completeSeason(value); Task { for ep in episodes.filter({ $0.season == value && $0.isPlaybackAvailable }) { await mark(ep, state) } } } }
                     .onMoveCommand { direction in if direction == .down { focused = visible.first?.id } }

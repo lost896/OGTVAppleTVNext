@@ -90,7 +90,8 @@ struct CatalogExperience: View {
 struct SearchExperience: View {
     @EnvironmentObject private var api: APIClient
     let open: (MediaItem) -> Void
-    @State private var query = ""
+    @ObservedObject var queryModel: SearchQueryModel
+    private var query: String { queryModel.text }
     @State private var results: [MediaItem] = []
     @State private var searching = false
     @State private var providerResults: [MediaItem] = []
@@ -104,9 +105,7 @@ struct SearchExperience: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
                     SectionHeading(eyebrow: "FIND SOMETHING", title: "Search OGTV")
-                    ImmediateSearchEntry(text: $query, submit: performSearch)
-                        .frame(height: 64)
-                        .padding(22).ogtvGlass(cornerRadius: 18)
+                    if query.isEmpty { Text("Type a title above to search your library.").foregroundStyle(OGTVTheme.textSecondary) }
                     if searching { ProgressView().tint(OGTVTheme.accent) }
                     if let message { Text(message).foregroundStyle(OGTVTheme.warning).font(.system(size: 18)) }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
@@ -127,6 +126,10 @@ struct SearchExperience: View {
                 .padding(72)
             }
         }
+        .task(id: query) {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            await performSearch()
+        }
         .overlay {
             if let importing {
                 VStack(spacing: 18) {
@@ -138,15 +141,18 @@ struct SearchExperience: View {
         }
     }
 
-    private func performSearch() {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+    private func performSearch() async {
+        let requested = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !requested.isEmpty else { results = []; providerResults = []; searching = false; return }
         searching = true
         providerResults = []; message = nil
-        Task {
-            defer { searching = false }
-            do { results = try await api.searchDatabase(query).results }
-            catch { message = error.localizedDescription }
-        }
+        defer { if query.trimmingCharacters(in: .whitespacesAndNewlines) == requested { searching = false } }
+        do {
+            let response = try await api.searchDatabase(requested)
+            try Task.checkCancellation()
+            guard query.trimmingCharacters(in: .whitespacesAndNewlines) == requested else { return }
+            results = response.results
+        } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
     private func searchProvider() {
         searching = true; message = nil
@@ -170,65 +176,50 @@ struct SearchExperience: View {
     }
 }
 
-// Enter editing, rather than merely focusing a tvOS TextField. Focusing alone
-// still requires another Select press to show the system text-entry screen.
-private struct ImmediateSearchEntry: UIViewRepresentable {
-    @Binding var text: String
-    let submit: () -> Void
+@MainActor
+final class SearchQueryModel: ObservableObject {
+    @Published var text = ""
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text, submit: submit) }
+// The native tvOS search container owns the typing interface; there is no
+// intermediary SwiftUI text-field screen or delayed synthetic Select press.
+struct NativeSearchExperience: UIViewControllerRepresentable {
+    @EnvironmentObject private var api: APIClient
+    let open: (MediaItem) -> Void
 
-    func makeUIView(context: Context) -> SearchEntryTextField {
-        let field = SearchEntryTextField()
-        field.placeholder = "Search titles"
-        field.text = text
-        field.font = .systemFont(ofSize: 24)
-        field.textColor = .white
-        field.returnKeyType = .search
-        field.autocorrectionType = .no
-        field.delegate = context.coordinator
-        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
-        return field
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> NativeSearchContainer {
+        let results = UIHostingController(rootView: SearchExperience(open: open, queryModel: context.coordinator.query).environmentObject(api))
+        let search = UISearchController(searchResultsController: results)
+        search.searchResultsUpdater = context.coordinator
+        search.searchBar.placeholder = "Search OGTV"
+        search.searchBar.autocorrectionType = .no
+        let container = NativeSearchContainer(searchController: search)
+        container.definesPresentationContext = true
+        return container
     }
 
-    func updateUIView(_ field: SearchEntryTextField, context: Context) {
-        if field.text != text { field.text = text }
-        context.coordinator.text = $text
-        context.coordinator.submit = submit
+    func updateUIViewController(_ controller: NativeSearchContainer, context: Context) { }
+    static func dismantleUIViewController(_ controller: NativeSearchContainer, coordinator: Coordinator) {
+        controller.searchController.isActive = false
     }
 
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        var text: Binding<String>
-        var submit: () -> Void
-        private var submitted = false
-        init(text: Binding<String>, submit: @escaping () -> Void) { self.text = text; self.submit = submit }
-        @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
-        func textFieldDidBeginEditing(_ textField: UITextField) { submitted = false }
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            finish(textField)
-            textField.resignFirstResponder()
-            return true
-        }
-        func textFieldDidEndEditing(_ textField: UITextField) { finish(textField) }
-        private func finish(_ field: UITextField) {
-            changed(field)
-            guard !submitted, !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            submitted = true
-            submit()
+    final class Coordinator: NSObject, UISearchResultsUpdating {
+        let query = SearchQueryModel()
+        func updateSearchResults(for searchController: UISearchController) {
+            query.text = searchController.searchBar.text ?? ""
         }
     }
 }
 
-private final class SearchEntryTextField: UITextField {
-    private var opened = false
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard window != nil, !opened else { return }
-        opened = true
-        // Allow the search presentation to finish before requesting its keyboard.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, self.window != nil else { return }
-            self.becomeFirstResponder()
-        }
+final class NativeSearchContainer: UISearchContainerViewController {
+    private var activated = false
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !activated else { return }
+        activated = true
+        searchController.isActive = true
+        searchController.searchBar.becomeFirstResponder()
     }
 }
