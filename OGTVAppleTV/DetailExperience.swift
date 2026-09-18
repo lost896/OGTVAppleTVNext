@@ -125,53 +125,64 @@ struct DetailExperience: View {
 
     private var seriesRoom: some View {
         HStack(alignment: .top, spacing: 42) {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 eyebrow("THE SERIES ROOM")
-                Text(content.title).font(.system(size: 48, weight: .semibold, design: .serif)).lineLimit(3)
+                Text(content.title).font(.system(size: 44, weight: .semibold, design: .serif)).lineLimit(2)
                 facts
-                Text(content.overview).font(.system(size: 19)).lineLimit(4).foregroundStyle(OGTVTheme.textSecondary)
-                seasonDeck
-                Text("Choose a season. Move down to episodes.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
-                Text("Left / Right on an episode switches seasons.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
-                Spacer()
-            }.frame(width: 405)
+                Text(content.overview).font(.system(size: 18)).lineLimit(3).foregroundStyle(OGTVTheme.textSecondary)
+                poster(content.metadata.seasons.first(where: { $0.season == season })?.poster ?? content.poster, width: 260, height: 390)
+                    .overlay(alignment: .topTrailing) {
+                        if completeSeason(season) {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 30))
+                                .foregroundStyle(OGTVTheme.success).padding(14).shadow(radius: 4)
+                        }
+                    }
+                Text("Season \(season)").font(.system(size: 26, weight: .semibold, design: .serif))
+                Text("\(visible.filter { watched.contains($0.id) }.count) of \(visible.count) episodes completed")
+                    .font(.system(size: 16)).foregroundStyle(OGTVTheme.textSecondary)
+                Text("Up / Down to browse. Left / Right to jump seasons.")
+                    .font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
+                Spacer(minLength: 0)
+            }.frame(width: 370, alignment: .leading)
             VStack(alignment: .leading, spacing: 20) {
-                SectionHeading(eyebrow: "SEASON \(season)", title: "The story continues", trailing: "\(visible.count) EPISODES")
+                SectionHeading(eyebrow: "EVERY CHAPTER", title: "Episode guide", trailing: "\(episodes.count) EPISODES")
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: 14) { ForEach(visible) { ep in episodeRow(ep).id(ep.id) } }.padding(8)
+                        LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
+                            ForEach(seasons, id: \.self) { value in
+                                Section {
+                                    ForEach(episodes.filter { $0.season == value }) { ep in
+                                        episodeRow(ep).id(ep.id)
+                                    }
+                                } header: {
+                                    HStack {
+                                        Text("Season \(value)").font(.system(size: 25, weight: .semibold, design: .serif))
+                                        Spacer()
+                                        if completeSeason(value) {
+                                            Label("Completed", systemImage: "checkmark.circle.fill")
+                                                .font(.system(size: 15)).foregroundStyle(OGTVTheme.success)
+                                        }
+                                    }.padding(.horizontal, 12).padding(.vertical, 16)
+                                        .background(OGTVTheme.background.opacity(0.85))
+                                        .id("season-header-\(value)")
+                                }
+                            }
+                        }.padding(8)
                     }
-                    .onChange(of: focused) { _, id in if let id, visible.contains(where: { $0.id == id }) { withAnimation(.easeInOut(duration: 0.28)) { proxy.scrollTo(id, anchor: .center) } } }
-                    .onChange(of: season) { _, _ in
-                        if let target = seasonTargetEpisode { proxy.scrollTo(target, anchor: .center) }
+                    .onChange(of: focused) { _, id in
+                        guard let id, let ep = episodes.first(where: { $0.id == id }) else { return }
+                        season = ep.season
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: seasonTargetEpisode) { _, target in
+                        if let target { proxy.scrollTo(target, anchor: .center) }
                     }
                 }
                 errorLabel
             }
         }.padding(.horizontal, 64).padding(.vertical, 58)
-    }
-
-    private var seasonDeck: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .bottom, spacing: -24) {
-                ForEach(seasons, id: \.self) { value in
-                    Button { season = value; focused = visible.first?.id } label: {
-                        ZStack(alignment: .bottomLeading) {
-                            poster(content.metadata.seasons.first(where: { $0.season == value })?.poster ?? content.poster, width: 195, height: 292)
-                            Text("SEASON \(value)").font(.system(size: 16, weight: .black)).padding(16).shadow(radius: 5)
-                        }
-                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(season == value ? OGTVTheme.accent : .clear, lineWidth: 2))
-                        .overlay(alignment: .topTrailing) { if completeSeason(value) { Image(systemName: "checkmark.circle.fill").font(.system(size: 28)).foregroundStyle(OGTVTheme.success).padding(12) } }
-                        .offset(y: season == value ? -12 : 0)
-                    }
-                    .buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: "season-\(value)")
-                    .zIndex(season == value ? 100 : Double(value))
-                    .contextMenu { Button(completeSeason(value) ? "Mark season unwatched" : "Mark season watched") { let state = !completeSeason(value); Task { for ep in episodes.filter({ $0.season == value && $0.isPlaybackAvailable }) { await mark(ep, state) } } } }
-                    .onMoveCommand { direction in if direction == .down { focused = visible.first?.id } }
-                }
-            }.padding(.vertical, 20).padding(.horizontal, 12)
-        }.frame(height: 350)
-        .onChange(of: focused) { _, id in if let id, id.hasPrefix("season-"), let value = Int(id.dropFirst(7)) { withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { season = value } } }
     }
 
     private func episodeRow(_ ep: EpisodeRecord) -> some View {
@@ -200,6 +211,10 @@ struct DetailExperience: View {
                 .contextMenu {
                     if !locked {
                         Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } }
+                        Button(completeSeason(ep.season) ? "Mark season unwatched" : "Mark season watched") {
+                            let state = !completeSeason(ep.season)
+                            Task { for row in episodes.filter({ $0.season == ep.season && $0.isPlaybackAvailable }) { await mark(row, state) } }
+                        }
                         Button("Report playback problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "playback") } }
                         Button("Report subtitle problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "subtitle") } }
                     }
@@ -229,7 +244,7 @@ struct DetailExperience: View {
         seasonFocusTask = Task { @MainActor in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard !Task.isCancelled else { return }
-            focused = target?.id ?? "season-\(nextSeason)"
+            focused = target?.id
             seasonTargetEpisode = nil
         }
     }
