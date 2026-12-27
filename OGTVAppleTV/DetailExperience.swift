@@ -25,6 +25,7 @@ struct DetailExperience: View {
     @State private var trailer: AVPlayer?
     @State private var playbackKey = ""
     @State private var activeEpisode: EpisodeRecord?
+    @State private var preparingEpisode: EpisodeRecord?
     @State private var subtitles: [PlaybackSubtitle] = []
     @State private var loading = false
     @State private var error: String?
@@ -107,8 +108,10 @@ struct DetailExperience: View {
             if loading, player == nil {
                 CinemaBootView(
                     title: "Preparing your screening",
-                    subtitle: activeEpisode.map { "\(content.title) · \($0.title)" } ?? content.title,
-                    poster: content.poster
+                    subtitle: preparingEpisode?.title ?? "",
+                    poster: content.poster,
+                    episodeLabel: preparingEpisode.map { "SEASON \($0.season)  ·  EPISODE \($0.episode)" } ?? "",
+                    featureTitle: content.title
                 )
                 .ignoresSafeArea()
                 .transition(.opacity)
@@ -1017,12 +1020,13 @@ struct DetailExperience: View {
 
     private func play(_ key: String, episode: EpisodeRecord? = nil, restart: Bool = false, resumePosition: Double? = nil) {
         guard !loading else { return }
+        preparingEpisode = episode
         loading = true
         error = nil
         playbackFailure = nil
         playbackLifecycle.begin { stop(); close() }
         playbackTask = Task {
-            defer { loading = false }
+            defer { loading = false; preparingEpisode = nil }
             do {
                 async let response = api.loadPlayback(key)
                 async let saved = api.loadWatchProgress(key)

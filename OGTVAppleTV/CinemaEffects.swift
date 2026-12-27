@@ -690,6 +690,8 @@ struct CinemaBootView: View {
     let title: String
     var subtitle: String = ""
     var poster: String = ""
+    var episodeLabel: String = ""
+    var featureTitle: String = ""
     @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -705,7 +707,7 @@ struct CinemaBootView: View {
             VStack(spacing: 18) {
                 if hasPoster {
                     OGTVArtwork(url: poster, title: title)
-                        .frame(width: 260, height: 390)
+                        .frame(width: 320, height: 480)
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -730,8 +732,20 @@ struct CinemaBootView: View {
                     .tracking(5)
                     .foregroundStyle(OGTVTheme.accent)
                 Text(title)
-                    .font(.system(size: 38, weight: .semibold, design: .serif))
+                    .font(.system(size: featureTitle.isEmpty ? 38 : 24, weight: .semibold, design: .serif))
                     .multilineTextAlignment(.center)
+                if !featureTitle.isEmpty {
+                    Text(featureTitle)
+                        .font(.system(size: 44, weight: .semibold, design: .serif))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                }
+                if !episodeLabel.isEmpty {
+                    Text(episodeLabel)
+                        .font(.system(size: 46, weight: .bold, design: .monospaced))
+                        .foregroundStyle(OGTVTheme.accent)
+                        .multilineTextAlignment(.center)
+                }
                 if !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 18, weight: .medium))
