@@ -8,177 +8,555 @@ struct CatalogExperience: View {
     var navigationFocus: FocusState<LibraryNavigationFocus?>.Binding
     @Binding var lastFocusedCard: String?
     let returnRequest: Int
-    @State private var sortByRating = false
+
+    @State private var bestRated = false
+    @State private var minimumRating: Double?
+    @State private var genre: String?
     @State private var resetRequest = 0
+    @State private var filterToken = 0
 
     private var items: [MediaItem] {
         kind == "movie" ? api.movieItems : api.tvItems
     }
 
+    private var isLoading: Bool {
+        api.loadingMoreCatalogKinds.contains(kind)
+    }
+
+    private var hasActiveFilter: Bool {
+        bestRated || minimumRating != nil || genre != nil
+    }
+
+    private var genreChoices: [String] {
+        api.catalogGenres[kind] ?? []
+    }
+
+    private var statusLine: String {
+        if isLoading { return "Refreshing the shelf…" }
+        if hasActiveFilter {
+            let noun = kind == "movie" ? "films" : "series"
+            return "Showing \(items.count) \(noun) that match your filters."
+        }
+        return "Hold Select on a poster for quick filters, or choose a shelf above."
+    }
+
+    private var noun: String { kind == "movie" ? "film" : "series" }
+
     var body: some View {
         ScrollViewReader { proxy in
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 28) {
-                HStack(alignment: .bottom) {
-                    SectionHeading(eyebrow: "LIBRARY", title: kind == "movie" ? "Movies" : "Series", trailing: "\(items.count) OF \(api.catalogTotal(kind: kind))")
-                    Spacer()
-                }.id("catalog-top")
-                Text(sortByRating ? "The highest rated stories in your library" : "Hold Select on a poster to shape your collection")
-                    .font(.system(size: 19)).foregroundStyle(OGTVTheme.textSecondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
-                    ForEach(items) { item in
-                        HomeCard(item: item, open: { open(item) })
-                            .id(item.contentKey)
-                            .focused(navigationFocus, equals: .card(item.contentKey))
-                            .onAppear {
-                                // Prefetch roughly two rows before the end while
-                                // retaining stable card identities and remote focus.
-                                if items.suffix(18).contains(where: { $0.contentKey == item.contentKey }) {
-                                    Task { await api.loadMoreCatalog(kind: kind) }
-                                }
-                            }
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(alignment: .bottom) {
+                        SectionHeading(
+                            eyebrow: "LIBRARY",
+                            title: kind == "movie" ? "Movies" : "Series",
+                            trailing: "\(items.count) OF \(api.catalogTotal(kind: kind))"
+                        )
+                        Spacer()
                     }
+                    .id("catalog-top")
+
+                    filterBar
+                    Text(statusLine)
+                        .font(.system(size: 18))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+
+                    if items.isEmpty {
+                        if isLoading {
+                            loadingState
+                        } else {
+                            emptyState
+                        }
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                            ForEach(items) { item in
+                                HomeCard(item: item, open: { open(item) })
+                                    .id(item.contentKey)
+                                    .focused(navigationFocus, equals: .card(item.contentKey))
+                                    .onAppear {
+                                        // Prefetch roughly two rows before the end while
+                                        // retaining stable card identities and remote focus.
+                                        if items.suffix(18).contains(where: { $0.contentKey == item.contentKey }) {
+                                            Task { await api.loadMoreCatalog(kind: kind) }
+                                        }
+                                    }
+                            }
+                        }
+                        if isLoading {
+                            HStack(spacing: 12) {
+                                ProgressView().tint(OGTVTheme.accent)
+                                Text("Loading more \(noun)…")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(OGTVTheme.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                        }
+                    }
+                    Spacer(minLength: 140)
                 }
-                if api.loadingMoreCatalogKinds.contains(kind) {
-                    ProgressView().tint(OGTVTheme.accent)
-                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                .padding(.horizontal, 72)
+                .padding(.top, 54)
+            }
+            .onExitCommand {
+                navigationFocus.wrappedValue = .dock(kind == "movie" ? 1 : 2)
+            }
+            .onChange(of: navigationFocus.wrappedValue) { _, target in
+                if case .card(let key) = target { lastFocusedCard = key }
+            }
+            .onChange(of: returnRequest) { _, _ in
+                guard let key = lastFocusedCard.flatMap({ saved in
+                    items.contains(where: { $0.contentKey == saved }) ? saved : nil
+                }) ?? items.first?.contentKey else { return }
+                // No anchor: only scroll if needed to make the saved card visible.
+                proxy.scrollTo(key)
+                Task { @MainActor in
+                    await Task.yield()
+                    navigationFocus.wrappedValue = .card(key)
                 }
-                Spacer(minLength: 140)
             }
-            .padding(.horizontal, 72).padding(.top, 54)
-        }
-        .onExitCommand {
-            navigationFocus.wrappedValue = .dock(kind == "movie" ? 1 : 2)
-        }
-        .onChange(of: navigationFocus.wrappedValue) { _, target in
-            if case .card(let key) = target { lastFocusedCard = key }
-        }
-        .onChange(of: returnRequest) { _, _ in
-            guard let key = lastFocusedCard.flatMap({ saved in
-                items.contains(where: { $0.contentKey == saved }) ? saved : nil
-            }) ?? items.first?.contentKey else { return }
-            // No anchor: only scroll if needed to make the saved card visible.
-            proxy.scrollTo(key)
-            Task { @MainActor in
-                await Task.yield()
-                navigationFocus.wrappedValue = .card(key)
+            .onChange(of: resetRequest) { _, _ in
+                let firstKey = items.first?.contentKey
+                proxy.scrollTo("catalog-top", anchor: .top)
+                lastFocusedCard = firstKey
+                guard let firstKey else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    navigationFocus.wrappedValue = .card(firstKey)
+                }
             }
-        }
-        .onChange(of: resetRequest) { _, _ in
-            proxy.scrollTo("catalog-top", anchor: .top)
-            lastFocusedCard = items.first?.contentKey
-            if let key = items.first?.contentKey { navigationFocus.wrappedValue = .card(key) }
-        }
-        .contextMenu {
-            Button(sortByRating ? "Default order" : "Best rated") {
-                sortByRating.toggle()
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: sortByRating, minimumRating: nil, year: nil, genre: nil); resetRequest += 1 }
-            }
-            Button("Only highly rated: 7 and up") {
-                sortByRating = true
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: true, minimumRating: 7, year: nil, genre: nil); resetRequest += 1 }
-            }
-            Button("Reset filters") {
-                sortByRating = false
-                Task { await api.applyCatalogQuery(kind: kind, bestRated: false, minimumRating: nil, year: nil, genre: nil); resetRequest += 1 }
+            .contextMenu {
+                Button("Default order") {
+                    bestRated = false
+                    minimumRating = nil
+                    applyCurrentFilters()
+                }
+                Button("Best rated") {
+                    bestRated = true
+                    minimumRating = nil
+                    applyCurrentFilters()
+                }
+                Button("Only highly rated: 7 and up") {
+                    bestRated = true
+                    minimumRating = 7
+                    applyCurrentFilters()
+                }
+                Button("Reset filters") {
+                    clearFilters()
+                }
             }
         }
+        .task(id: kind) {
+            let filter = api.catalogFilter(kind: kind)
+            bestRated = filter.bestRated
+            minimumRating = filter.minimumRating
+            genre = filter.genre
+        }
+        .onChange(of: api.catalogFilter(kind: kind)) { _, filter in
+            if bestRated != filter.bestRated { bestRated = filter.bestRated }
+            if minimumRating != filter.minimumRating { minimumRating = filter.minimumRating }
+            if genre != filter.genre { genre = filter.genre }
         }
     }
+
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    filterChip("Default", selected: !bestRated && minimumRating == nil) {
+                        bestRated = false
+                        minimumRating = nil
+                        applyCurrentFilters()
+                    }
+                    filterChip("Top rated", selected: bestRated && minimumRating == nil) {
+                        bestRated = true
+                        minimumRating = nil
+                        applyCurrentFilters()
+                    }
+                    filterChip("7+ rating", selected: minimumRating == 7) {
+                        bestRated = true
+                        minimumRating = 7
+                        applyCurrentFilters()
+                    }
+                    filterChip("8+ rating", selected: minimumRating == 8) {
+                        bestRated = true
+                        minimumRating = 8
+                        applyCurrentFilters()
+                    }
+                }
+                .padding(.vertical, 5)
+            }
+            if !genreChoices.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        filterChip("All genres", selected: genre == nil) {
+                            guard genre != nil else { return }
+                            genre = nil
+                            applyCurrentFilters()
+                        }
+                        ForEach(genreChoices, id: \.self) { name in
+                            filterChip(name, selected: genre == name) {
+                                genre = genre == name ? nil : name
+                                applyCurrentFilters()
+                            }
+                        }
+                    }
+                    .padding(.vertical, 5)
+                }
+            }
+        }
+    }
+
+    private var loadingState: some View {
+        VStack(spacing: 20) {
+            CinemaOrb(size: 82)
+            Text("Sorting your \(kind == "movie" ? "films" : "series")")
+                .font(.system(size: 30, weight: .semibold, design: .serif))
+            Text("The catalog server is preparing the shelf.")
+                .font(.system(size: 18))
+                .foregroundStyle(OGTVTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 70)
+        .ogtvGlass(cornerRadius: 28)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 18) {
+            CinemaOrb(size: 78)
+            Text(hasActiveFilter ? "No titles match those filters" : "Nothing here yet")
+                .font(.system(size: 32, weight: .semibold, design: .serif))
+            Text(hasActiveFilter
+                 ? "Try a wider rating or choose another genre."
+                 : "New titles will appear here as your library grows.")
+                .font(.system(size: 19))
+                .foregroundStyle(OGTVTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 620)
+            if hasActiveFilter {
+                Button("Clear filters") { clearFilters() }
+                    .buttonStyle(OGTVFocusStyle(prominent: true))
+                    .focusEffectDisabled()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+        .ogtvGlass(cornerRadius: 28)
+    }
+
+    private func filterChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(CinemaChipStyle(selected: selected))
+            .focusEffectDisabled()
+    }
+
+    private func applyCurrentFilters() {
+        filterToken += 1
+        let token = filterToken
+        let queryBestRated = bestRated || minimumRating != nil
+        let selectedRating = minimumRating
+        let selectedGenre = genre
+        Task {
+            await api.applyCatalogQuery(
+                kind: kind,
+                bestRated: queryBestRated,
+                minimumRating: selectedRating,
+                year: nil,
+                genre: selectedGenre
+            )
+            guard token == filterToken else { return }
+            resetRequest += 1
+        }
+    }
+
+    private func clearFilters() {
+        bestRated = false
+        minimumRating = nil
+        genre = nil
+        applyCurrentFilters()
+    }
 }
+
+
+// MARK: - Search
 
 struct SearchExperience: View {
     @EnvironmentObject private var api: APIClient
     let open: (MediaItem) -> Void
     @ObservedObject var queryModel: SearchQueryModel
     private var query: String { queryModel.text }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var results: [MediaItem] = []
     @State private var searching = false
     @State private var providerResults: [MediaItem] = []
     @State private var importing: String?
     @State private var importPercent = 0.0
     @State private var message: String?
+    @State private var providerToken = 0
+    @State private var importTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             OGTVTheme.background.ignoresSafeArea()
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 28) {
-                    SectionHeading(eyebrow: "FIND SOMETHING", title: "Search OGTV")
-                    if query.isEmpty { Text("Type a title above to search your library.").foregroundStyle(OGTVTheme.textSecondary) }
-                    if searching { ProgressView().tint(OGTVTheme.accent) }
-                    if let message { Text(message).foregroundStyle(OGTVTheme.warning).font(.system(size: 18)) }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
-                        ForEach(results) { item in HomeCard(item: item, open: { open(item) }) }
-                    }
-                    if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Button("Search beyond your library") { searchProvider() }
-                            .buttonStyle(OGTVFocusStyle()).focusEffectDisabled().disabled(searching)
-                    }
-                    if !providerResults.isEmpty {
-                        SectionHeading(eyebrow: "DISCOVER MORE", title: "Add a new story")
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
-                            ForEach(providerResults) { item in HomeCard(item: item, open: { importTitle(item) }) }
-                        }
+                VStack(alignment: .leading, spacing: 26) {
+                    SectionHeading(
+                        eyebrow: "FIND SOMETHING",
+                        title: "Search OGTV",
+                        trailing: !trimmedQuery.isEmpty && !results.isEmpty ? "\(results.count) MATCHES" : nil
+                    )
+
+                    if trimmedQuery.isEmpty {
+                        landing
+                    } else {
+                        resultsBody
                     }
                     Spacer(minLength: 160)
                 }
-                .padding(72)
+                .padding(.horizontal, 70)
+                .padding(.top, 36)
+                .padding(.bottom, 40)
             }
         }
         .task(id: query) {
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            providerToken += 1
+            providerResults = []
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+            } catch {
+                return
+            }
             await performSearch()
         }
+        .onDisappear { importTask?.cancel() }
         .overlay {
             if let importing {
                 VStack(spacing: 18) {
-                    Text("Adding \(importing)").font(.system(size: 26, weight: .semibold, design: .serif))
-                    ProgressView(value: importPercent, total: 100).tint(OGTVTheme.accent).frame(width: 450)
-                    Text("\(Int(importPercent))%").foregroundStyle(OGTVTheme.textSecondary)
-                }.padding(40).ogtvGlass()
+                    CinemaOrb(size: 66)
+                    Text("Adding \(importing)")
+                        .font(.system(size: 28, weight: .semibold, design: .serif))
+                        .multilineTextAlignment(.center)
+                    CinemaProgressBar(value: importPercent / 100, height: 7, tint: OGTVTheme.accent)
+                        .frame(width: 450)
+                    Text(importPercent > 0 ? "\(Int(importPercent))% · building your title" : "Finding the provider match")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                }
+                .padding(40)
+                .ogtvGlass(cornerRadius: 30)
             }
         }
     }
 
+    private var landing: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            HStack(spacing: 24) {
+                CinemaOrb(size: 74)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Search your library")
+                        .font(.system(size: 30, weight: .semibold, design: .serif))
+                    Text("Type a film or series title above. Pick a suggestion below to jump straight in.")
+                        .font(.system(size: 18))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                }
+            }
+            .padding(26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ogtvGlass(cornerRadius: 28)
+
+            if !queryModel.recents.isEmpty {
+                suggestionRow(title: "RECENT SEARCHES", values: queryModel.recents)
+            }
+            let suggestions = Array(api.recommendationItems.prefix(8))
+            if !suggestions.isEmpty {
+                suggestionRow(title: "POPULAR RIGHT NOW", values: suggestions.map(\.title))
+            }
+        }
+    }
+
+    private func suggestionRow(title: String, values: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13, weight: .black))
+                .tracking(2.2)
+                .foregroundStyle(OGTVTheme.accent)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(values, id: \.self) { value in
+                        Button(value) { queryModel.choose(value) }
+                            .buttonStyle(CinemaChipStyle())
+                            .focusEffectDisabled()
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var resultsBody: some View {
+        if searching {
+            HStack(spacing: 12) {
+                ProgressView().tint(OGTVTheme.accent)
+                Text("Searching your library…")
+                    .font(.system(size: 18))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+            }
+        }
+        if let message {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(OGTVTheme.warning)
+        }
+        if !results.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                ForEach(results) { item in
+                    HomeCard(item: item, open: { openResult(item) })
+                }
+            }
+        } else if !searching, message == nil {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("No titles in your library match “\(trimmedQuery)”.")
+                    .font(.system(size: 22, weight: .semibold, design: .serif))
+                Text("Search beyond your library to discover and add a new story.")
+                    .font(.system(size: 18))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ogtvGlass(cornerRadius: 24)
+        }
+
+        Button {
+            searchProvider()
+        } label: {
+            Label(
+                providerResults.isEmpty ? "Search beyond your library" : "Search again beyond your library",
+                systemImage: "sparkles"
+            )
+        }
+        .buttonStyle(OGTVFocusStyle(prominent: results.isEmpty))
+        .focusEffectDisabled()
+        .disabled(searching)
+
+        if !providerResults.isEmpty {
+            SectionHeading(
+                eyebrow: "DISCOVER MORE",
+                title: "Add a new story",
+                trailing: "\(providerResults.count) RESULTS"
+            )
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                ForEach(providerResults) { item in
+                    HomeCard(item: item, open: { importTitle(item) })
+                }
+            }
+        }
+    }
+
+    private func openResult(_ item: MediaItem) {
+        queryModel.remember(trimmedQuery)
+        open(item)
+    }
+
     private func performSearch() async {
-        let requested = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !requested.isEmpty else { results = []; providerResults = []; searching = false; return }
+        let requested = trimmedQuery
+        guard !requested.isEmpty else {
+            results = []
+            providerResults = []
+            searching = false
+            message = nil
+            return
+        }
         searching = true
-        providerResults = []; message = nil
+        message = nil
         defer { if query.trimmingCharacters(in: .whitespacesAndNewlines) == requested { searching = false } }
         do {
             let response = try await api.searchDatabase(requested)
             try Task.checkCancellation()
             guard query.trimmingCharacters(in: .whitespacesAndNewlines) == requested else { return }
             results = response.results
-        } catch { if !Task.isCancelled { message = error.localizedDescription } }
-    }
-    private func searchProvider() {
-        searching = true; message = nil
-        Task {
-            defer { searching = false }
-            do { providerResults = try await api.searchProvider(query).results }
-            catch { message = error.localizedDescription }
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled { message = error.localizedDescription }
         }
     }
+
+    private func searchProvider() {
+        let requested = trimmedQuery
+        guard !requested.isEmpty else { return }
+        searchProvider(requested)
+    }
+
+    private func searchProvider(_ requested: String) {
+        providerToken += 1
+        let token = providerToken
+        searching = true
+        message = nil
+        queryModel.remember(requested)
+        Task {
+            defer { if token == providerToken { searching = false } }
+            do {
+                let found = try await api.searchProvider(requested).results
+                guard token == providerToken, trimmedQuery == requested else { return }
+                providerResults = found
+                if found.isEmpty {
+                    self.message = "The provider did not return a match for “\(requested)”."
+                }
+            } catch {
+                guard token == providerToken, trimmedQuery == requested else { return }
+                self.message = error.localizedDescription
+            }
+        }
+    }
+
     private func importTitle(_ item: MediaItem) {
         guard importing == nil else { return }
-        importing = item.title; importPercent = 0; message = nil
-        Task {
+        importing = item.title
+        importPercent = 0
+        message = nil
+        queryModel.remember(trimmedQuery)
+        importTask?.cancel()
+        importTask = Task {
             defer { importing = nil }
             do {
-                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: item.title) { percent, _, _ in importPercent = percent }
+                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: item.title) { percent, _, _ in
+                    importPercent = percent
+                }
+                try Task.checkCancellation()
                 api.promoteImportedTitle(title)
                 open(title)
-            } catch { message = error.localizedDescription }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
         }
     }
 }
 
-@MainActor
 final class SearchQueryModel: ObservableObject {
     @Published var text = ""
+    @Published private(set) var recents: [String]
+    private let recentsKey = "ogtv.search.recents.v1"
+    var setSearchText: ((String) -> Void)?
+
+    init() {
+        recents = Array((UserDefaults.standard.stringArray(forKey: "ogtv.search.recents.v1") ?? []).prefix(8))
+    }
+
+    func choose(_ value: String) {
+        setSearchText?(value)
+        text = value
+        remember(value)
+    }
+
+    func remember(_ term: String) {
+        let value = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.count >= 2 else { return }
+        var updated = recents.filter { $0.caseInsensitiveCompare(value) != .orderedSame }
+        updated.insert(value, at: 0)
+        recents = Array(updated.prefix(8))
+        UserDefaults.standard.set(recents, forKey: recentsKey)
+    }
 }
 
 // The native tvOS search container owns the typing interface; there is no
@@ -190,19 +568,27 @@ struct NativeSearchExperience: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> NativeSearchContainer {
-        let results = UIHostingController(rootView: SearchExperience(open: open, queryModel: context.coordinator.query).environmentObject(api))
+        let results = UIHostingController(
+            rootView: SearchExperience(open: open, queryModel: context.coordinator.query)
+                .environmentObject(api)
+        )
         let search = UISearchController(searchResultsController: results)
         search.searchResultsUpdater = context.coordinator
         search.searchBar.placeholder = "Search OGTV"
         search.searchBar.autocorrectionType = .no
+        context.coordinator.query.setSearchText = { [weak search] value in
+            search?.searchBar.text = value
+        }
         let container = NativeSearchContainer(searchController: search)
         container.definesPresentationContext = true
         return container
     }
 
     func updateUIViewController(_ controller: NativeSearchContainer, context: Context) { }
+
     static func dismantleUIViewController(_ controller: NativeSearchContainer, coordinator: Coordinator) {
         controller.searchController.isActive = false
+        coordinator.query.setSearchText = nil
     }
 
     final class Coordinator: NSObject, UISearchResultsUpdating {

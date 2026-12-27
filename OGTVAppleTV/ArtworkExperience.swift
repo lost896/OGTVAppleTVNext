@@ -7,6 +7,7 @@ final class OGTVArtworkPipeline: ObservableObject {
 
     private let decoded = NSCache<NSURL, UIImage>()
     private var inFlight: [URL: Task<UIImage, Error>] = [:]
+    private var paletteCache: [URL: CinemaPalette] = [:]
     private let session: URLSession
 
     private init() {
@@ -54,6 +55,23 @@ final class OGTVArtworkPipeline: ObservableObject {
         decoded.setObject(image, forKey: url as NSURL, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1)
         return image
     }
+
+    /// Returns the GPU atmosphere palette for an image, extracting it once.
+    /// It shares the same in-flight download as the visible artwork.
+    func palette(for url: URL) async throws -> CinemaPalette {
+        if let cached = paletteCache[url] { return cached }
+        let image = try await image(for: url)
+        try Task.checkCancellation()
+        let palette = CinemaColorExtractor.palette(from: image)
+        paletteCache[url] = palette
+        return palette
+    }
+
+    func clearCaches() {
+        decoded.removeAllObjects()
+        paletteCache.removeAll()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
 }
 
 struct OGTVArtwork: View {
@@ -65,6 +83,10 @@ struct OGTVArtwork: View {
     let title: String
     var contentMode: ContentMode = .fill
 
+    private var imageID: ObjectIdentifier? {
+        image.map { ObjectIdentifier($0) }
+    }
+
     var body: some View {
         ZStack {
             OGTVTheme.background
@@ -74,7 +96,7 @@ struct OGTVArtwork: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: contentMode)
                     .id(ObjectIdentifier(image))
-                    .transition(.opacity.animation(.easeOut(duration: 0.3)))
+                    .transition(.opacity)
             } else if failed {
                 VStack(spacing: 12) {
                     Image(systemName: "sparkles.tv")
@@ -91,6 +113,7 @@ struct OGTVArtwork: View {
                 ProgressView().tint(OGTVTheme.accent)
             }
         }
+        .animation(.easeInOut(duration: 0.38), value: imageID)
         .task(id: api.artworkURL(url)) {
             // Keep the previous artwork while loading another image of the
             // same title, but never show a different title's recycled poster.
@@ -116,44 +139,98 @@ struct CinematicBackground: View {
     @AppStorage("ogtv.background.interval") private var interval = 40.0
     let urls: [String]
     let title: String
+    var style: CinemaAtmosphereStyle = .ambient
+    var active: Bool = true
     @State private var index = 0
     @State private var drift = false
+    @State private var palette: CinemaPalette = .brand
 
     private var usable: [String] {
         var seen = Set<String>()
         return urls.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
+    private var currentURL: String {
+        usable.isEmpty ? "" : usable[index % usable.count]
+    }
+
+    private var resolvedCurrentURL: URL? {
+        api.artworkURL(currentURL)
+    }
+
+    private struct RotationKey: Hashable {
+        let urls: [String]
+        let active: Bool
+        let seconds: Int
+    }
+
+    private var rotationKey: RotationKey {
+        RotationKey(urls: usable, active: active, seconds: Int(interval))
+    }
+
     var body: some View {
         ZStack {
             OGTVTheme.background
             if !usable.isEmpty {
-                let url = usable[index % usable.count]
-                OGTVArtwork(url: url, title: title)
+                OGTVArtwork(url: currentURL, title: title)
                     .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.015))
-                    .offset(x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20), y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10))
+                    .offset(
+                        x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20),
+                        y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10)
+                    )
                     .animation(.easeInOut(duration: max(interval, 30)), value: drift)
-                    .transition(.opacity.animation(.easeInOut(duration: 1.4)))
             }
+            // The GPU layer reads the artwork's colours and paints light,
+            // flare, dust and grain over the still image.
+            CinemaAtmosphereView(palette: palette, style: style, active: active)
             LinearGradient(
-                colors: [Color.black.opacity(0.08), OGTVTheme.background.opacity(0.48), OGTVTheme.background.opacity(0.98)],
+                colors: [Color.black.opacity(0.34), .clear],
+                startPoint: .top,
+                endPoint: .center
+            )
+            LinearGradient(
+                colors: [palette.secondaryColor.opacity(0.18), .clear],
+                startPoint: .topTrailing,
+                endPoint: .center
+            )
+            LinearGradient(
+                colors: [Color.black.opacity(0.08), OGTVTheme.background.opacity(0.44), OGTVTheme.background.opacity(0.98)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
         .ignoresSafeArea()
-        .task(id: usable) {
+        .task(id: rotationKey) {
             index = 0
             drift = false
-            guard !usable.isEmpty else { return }
+            guard active, !usable.isEmpty else { return }
             while !Task.isCancelled {
                 withAnimation(.easeInOut(duration: max(interval, 30))) { drift.toggle() }
                 if usable.count > 1, let next = api.artworkURL(usable[(index + 1) % usable.count]) {
                     Task { _ = try? await OGTVArtworkPipeline.shared.image(for: next) }
                 }
-                try? await Task.sleep(for: .seconds(max(interval, 30)))
+                do {
+                    try await Task.sleep(for: .seconds(max(interval, 30)))
+                } catch {
+                    return
+                }
                 guard !Task.isCancelled, usable.count > 1 else { continue }
-                withAnimation(.easeInOut(duration: 1.4)) { index = (index + 1) % usable.count }
+                withAnimation(.easeInOut(duration: 1.4)) {
+                    index = (index + 1) % usable.count
+                }
+            }
+        }
+        .task(id: resolvedCurrentURL) {
+            guard let url = resolvedCurrentURL else {
+                palette = .brand
+                return
+            }
+            do {
+                let loaded = try await OGTVArtworkPipeline.shared.palette(for: url)
+                try Task.checkCancellation()
+                withAnimation(.easeInOut(duration: 1.1)) { palette = loaded }
+            } catch {
+                // Keep the previous palette. The brand palette is the fallback.
             }
         }
     }

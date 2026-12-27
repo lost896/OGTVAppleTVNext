@@ -9,70 +9,81 @@ enum LibraryNavigationFocus: Hashable {
 private enum OGTVDestination: Identifiable {
     case title(MediaItem), resume(MediaItem)
     var id: String {
-        switch self { case .title(let item): return item.contentKey; case .resume(let item): return "resume:\(item.contentKey)" }
+        switch self {
+        case .title(let item): return item.contentKey
+        case .resume(let item): return "resume:\(item.contentKey)"
+        }
     }
+}
+
+private enum DockSlot {
+    static let home = 0
+    static let movies = 1
+    static let series = 2
+    static let collections = 3
+    static let myList = 4
+    static let search = 5
+    static let settings = 6
 }
 
 struct OGTVRootView: View {
     @EnvironmentObject private var api: APIClient
     @EnvironmentObject private var playbackLifecycle: PlaybackLifecycle
+    @EnvironmentObject private var watchlist: WatchlistStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var browsingFocusScope
     @State private var destination: OGTVDestination?
-    @State private var selectedTab = 0
+    @State private var selectedTab = DockSlot.home
     @State private var showingSearch = false
+    @State private var showingSettings = false
+    @State private var showingAmbient = false
     @State private var pendingSearchItem: MediaItem?
     @State private var lastMovieCard: String?
     @State private var lastSeriesCard: String?
     @State private var lastCollectionCard: String?
+    @State private var lastMyListCard: String?
     @State private var returnToLibrary = 0
     @FocusState private var navigationFocus: LibraryNavigationFocus?
+
+    private var rootCoverVisible: Bool {
+        destination != nil || showingSearch || showingSettings || showingAmbient
+    }
+
+    private var ambientItems: [MediaItem] {
+        var seen = Set<String>()
+        return (api.recommendationItems + api.theaterItems + api.episodeItems).filter {
+            !($0.backdrop.isEmpty && $0.poster.isEmpty) && seen.insert($0.contentKey).inserted
+        }
+    }
 
     var body: some View {
         ZStack {
             OGTVTheme.background.ignoresSafeArea()
-            switch selectedTab {
-            case 1:
-                CatalogExperience(kind: "movie", open: { destination = .title($0) },
-                    navigationFocus: $navigationFocus, lastFocusedCard: $lastMovieCard, returnRequest: returnToLibrary)
-            case 2:
-                CatalogExperience(kind: "tv", open: { destination = .title($0) },
-                    navigationFocus: $navigationFocus, lastFocusedCard: $lastSeriesCard, returnRequest: returnToLibrary)
-            case 3:
-                CollectionsExperience(navigationFocus: $navigationFocus,
-                    lastFocusedCard: $lastCollectionCard, returnRequest: returnToLibrary)
-            default: HomeExperience(open: { destination = .title($0) }, resume: { destination = .resume($0) })
-            }
-            VStack {
-                Spacer()
-                bottomBar
-            }
-        }
-        .onExitCommand {
-            // Home needs this too: its hero/rails do not share the catalog's
-            // focus binding. Back must explicitly request the visible dock.
-            guard destination == nil, !showingSearch else { return }
-            focusBottomBar(selectedTab)
-        }
-        .focusScope(browsingFocusScope)
-        .onChange(of: navigationFocus) { _, target in
-            if case .dock = target {
-                Task { @MainActor in await Task.yield(); resetFocus(in: browsingFocusScope) }
+            if api.home == nil {
+                if api.loading || api.error == nil {
+                    CinemaBootView(
+                        title: "Opening your library",
+                        subtitle: "Waking the projector and checking your catalog."
+                    )
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                } else if let message = api.error {
+                    cinemaOfflineView(message)
+                        .transition(.opacity)
+                }
+            } else {
+                libraryRoot
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.45), value: api.home != nil)
         .task { await api.loadHome() }
-        .overlay {
-            if api.loading, api.home == nil {
-                VStack(spacing: 18) { ProgressView().tint(OGTVTheme.accent); Text("Opening your library").font(.system(size: 24, weight: .medium, design: .serif)) }
-                    .padding(36).ogtvGlass()
-            } else if let message = api.error, api.home == nil {
-                VStack(spacing: 20) {
-                    Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(OGTVTheme.accent)
-                    Text("Your library is taking a moment").font(.system(size: 28, weight: .semibold, design: .serif))
-                    Text(message).font(.system(size: 17)).foregroundStyle(OGTVTheme.textSecondary).frame(maxWidth: 600)
-                    Button("Try again") { Task { await api.loadHome() } }.buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
-                }.padding(40).ogtvGlass()
+        .onChange(of: api.home == nil) { _, isNil in
+            guard !isNil else { return }
+            Task { @MainActor in
+                await Task.yield()
+                resetFocus(in: browsingFocusScope)
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -98,42 +109,190 @@ struct OGTVRootView: View {
             }
         }) { destination in
             switch destination {
-            case .title(let item): DetailExperience(item: item, close: { self.destination = nil })
+            case .title(let item):
+                DetailExperience(item: item, close: { self.destination = nil })
             case .resume(let item):
-                DetailExperience(item: item, close: { self.destination = nil }, autoplay: true,
+                DetailExperience(
+                    item: item,
+                    close: { self.destination = nil },
+                    autoplay: true,
                     resumeEntry: api.latestWatchEntry.flatMap { entry in
                         (entry.parentContentKey ?? entry.contentKey) == (item.parentContentKey ?? item.contentKey) ? entry : nil
-                    })
+                    }
+                )
+            }
+        }
+        .fullScreenCover(isPresented: $showingSettings, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                focusBottomBar(DockSlot.settings)
+            }
+        }) {
+            ExperienceSettings(close: { showingSettings = false })
+                .environmentObject(api)
+                .environmentObject(watchlist)
+        }
+        .fullScreenCover(isPresented: $showingAmbient, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                focusBottomBar(selectedTab)
+            }
+        }) {
+            AmbientCinemaView(items: ambientItems, close: { showingAmbient = false })
+                .environmentObject(api)
+        }
+    }
+
+    private var libraryRoot: some View {
+        ZStack {
+            if [DockSlot.movies, DockSlot.series, DockSlot.myList].contains(selectedTab) {
+                CinemaAtmosphereView(
+                    palette: .brand,
+                    style: .library,
+                    intensity: 0.62,
+                    active: !rootCoverVisible
+                )
+                .ignoresSafeArea()
+            }
+            switch selectedTab {
+            case DockSlot.movies:
+                CatalogExperience(
+                    kind: "movie",
+                    open: { destination = .title($0) },
+                    navigationFocus: $navigationFocus,
+                    lastFocusedCard: $lastMovieCard,
+                    returnRequest: returnToLibrary
+                )
+            case DockSlot.series:
+                CatalogExperience(
+                    kind: "tv",
+                    open: { destination = .title($0) },
+                    navigationFocus: $navigationFocus,
+                    lastFocusedCard: $lastSeriesCard,
+                    returnRequest: returnToLibrary
+                )
+            case DockSlot.collections:
+                CollectionsExperience(
+                    navigationFocus: $navigationFocus,
+                    lastFocusedCard: $lastCollectionCard,
+                    returnRequest: returnToLibrary,
+                    active: !rootCoverVisible
+                )
+            case DockSlot.myList:
+                MyListExperience(
+                    open: { destination = .title($0) },
+                    browse: {
+                        selectedTab = DockSlot.movies
+                        focusBottomBar(DockSlot.movies)
+                    },
+                    navigationFocus: $navigationFocus,
+                    lastFocusedCard: $lastMyListCard,
+                    returnRequest: returnToLibrary
+                )
+            default:
+                HomeExperience(
+                    open: { destination = .title($0) },
+                    resume: { destination = .resume($0) },
+                    startAmbient: { showingAmbient = true },
+                    active: !rootCoverVisible,
+                    focusScope: browsingFocusScope,
+                    prefersHeroFocus: navigationFocus == nil
+                )
+            }
+            VStack {
+                Spacer()
+                bottomBar
+            }
+        }
+        .onExitCommand {
+            // Home needs this too: its hero/rails do not share the catalog's
+            // focus binding. Back must explicitly request the visible dock.
+            guard destination == nil, !showingSearch, !showingSettings, !showingAmbient else { return }
+            focusBottomBar(selectedTab)
+        }
+        .focusScope(browsingFocusScope)
+        .onChange(of: navigationFocus) { _, target in
+            if case .dock = target {
+                Task { @MainActor in await Task.yield(); resetFocus(in: browsingFocusScope) }
             }
         }
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 12) {
-            tab("house.fill", "Home", 0)
-            tab("film", "Movies", 1)
-            tab("tv", "Series", 2)
-            tab("square.stack.fill", "Collections", 3)
-            Button { showingSearch = true } label: { Label("Search", systemImage: "magnifyingglass") }
-                .buttonStyle(OGTVFocusStyle())
+    private func cinemaOfflineView(_ message: String) -> some View {
+        ZStack {
+            OGTVTheme.background.ignoresSafeArea()
+            CinemaAtmosphereView(palette: .brand, style: .screening, intensity: 0.72)
+                .ignoresSafeArea()
+            VStack(spacing: 20) {
+                CinemaOrb(size: 96)
+                Text("THE PROJECTOR IS WAITING")
+                    .font(.system(size: 13, weight: .black))
+                    .tracking(3)
+                    .foregroundStyle(OGTVTheme.accent)
+                Text("Your library is taking a moment")
+                    .font(.system(size: 40, weight: .semibold, design: .serif))
+                    .multilineTextAlignment(.center)
+                Text(message)
+                    .font(.system(size: 19))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 680)
+                Button {
+                    Task { await api.loadHome() }
+                } label: {
+                    Label("Try again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(OGTVFocusStyle(prominent: true))
                 .focusEffectDisabled()
-                .focused($navigationFocus, equals: .dock(4))
-                .prefersDefaultFocus(navigationFocus == .dock(4), in: browsingFocusScope)
+            }
+            .padding(48)
+            .ogtvGlass(cornerRadius: 34)
+            .padding(60)
         }
-        .padding(14)
-        .ogtvGlass(cornerRadius: 24)
+        .onExitCommand { }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            tab("house.fill", "Home", DockSlot.home)
+            tab("film", "Movies", DockSlot.movies)
+            tab("tv", "Series", DockSlot.series)
+            tab("square.stack.3d.up.fill", "Collections", DockSlot.collections)
+            tab("bookmark.fill", "My List", DockSlot.myList)
+            Button { showingSearch = true } label: {
+                Label("Search", systemImage: "magnifyingglass")
+                    .font(.system(size: 17, weight: .bold))
+            }
+            .buttonStyle(OGTVFocusStyle())
+            .focusEffectDisabled()
+            .focused($navigationFocus, equals: .dock(DockSlot.search))
+            .prefersDefaultFocus(navigationFocus == .dock(DockSlot.search), in: browsingFocusScope)
+            Button { showingSettings = true } label: {
+                Image(systemName: "gearshape.fill")
+            }
+            .buttonStyle(CinemaIconButtonStyle())
+            .focusEffectDisabled()
+            .focused($navigationFocus, equals: .dock(DockSlot.settings))
+            .prefersDefaultFocus(navigationFocus == .dock(DockSlot.settings), in: browsingFocusScope)
+            .accessibilityLabel(Text("Settings"))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .ogtvGlass(cornerRadius: 28)
         .padding(.horizontal, 52)
         .padding(.bottom, 22)
         .focusSection()
         .onMoveCommand { direction in
-            if direction == .up, (1...3).contains(selectedTab) {
+            if direction == .up, (DockSlot.movies...DockSlot.myList).contains(selectedTab) {
                 returnToLibrary += 1
             }
         }
         .sheet(isPresented: $showingSearch, onDismiss: {
-            if let item = pendingSearchItem { destination = .title(item); pendingSearchItem = nil }
-            else {
-                Task { @MainActor in await Task.yield(); focusBottomBar(4) }
+            if let item = pendingSearchItem {
+                destination = .title(item)
+                pendingSearchItem = nil
+            } else {
+                Task { @MainActor in await Task.yield(); focusBottomBar(DockSlot.search) }
             }
         }) {
             NativeSearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
@@ -143,8 +302,23 @@ struct OGTVRootView: View {
 
     private func tab(_ icon: String, _ title: String, _ index: Int) -> some View {
         Button { selectedTab = index } label: {
-            Label(title, systemImage: icon)
-                .font(.system(size: 18, weight: .bold))
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .bold))
+                Text(title)
+                    .font(.system(size: 17, weight: .bold))
+                if index == DockSlot.myList, watchlist.count > 0 {
+                    Text("\(watchlist.count)")
+                        .font(.system(size: 12, weight: .black))
+                        .foregroundStyle(selectedTab == index ? Color.black.opacity(0.75) : Color.white.opacity(0.86))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            selectedTab == index ? Color.black.opacity(0.14) : Color.white.opacity(0.12),
+                            in: Capsule()
+                        )
+                }
+            }
         }
         .buttonStyle(OGTVFocusStyle(prominent: selectedTab == index))
         .focusEffectDisabled()
@@ -161,99 +335,444 @@ struct OGTVRootView: View {
         guard playbackLifecycle.restoreForeground() else { return }
         destination = nil
         showingSearch = false
-        selectedTab = 0
-        navigationFocus = .dock(0)
+        showingSettings = false
+        showingAmbient = false
+        selectedTab = DockSlot.home
+        navigationFocus = .dock(DockSlot.home)
     }
+}
+
+// MARK: - Home
+
+private enum HeroControl: Hashable {
+    case primary, secondary, next
 }
 
 private struct HomeExperience: View {
     @EnvironmentObject private var api: APIClient
+    @EnvironmentObject private var watchlist: WatchlistStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("ogtv.hero.rotate") private var heroRotates = true
     let open: (MediaItem) -> Void
     let resume: (MediaItem) -> Void
+    let startAmbient: () -> Void
+    let active: Bool
+    let focusScope: Namespace.ID
+    let prefersHeroFocus: Bool
 
-    private var heroItem: MediaItem? { api.resumeWatchingItem ?? api.recommendationItems.first }
+    @State private var heroIndex = 0
+    @State private var heroHasFocus = false
+    @FocusState private var heroControl: HeroControl?
+
+    private var heroItems: [MediaItem] {
+        var seen = Set<String>()
+        var result: [MediaItem] = []
+        if let resumeItem = api.resumeWatchingItem, seen.insert(resumeItem.contentKey).inserted {
+            result.append(resumeItem)
+        }
+        for item in api.recommendationItems + api.theaterItems where seen.insert(item.contentKey).inserted {
+            result.append(item)
+            if result.count >= 6 { break }
+        }
+        return result
+    }
+
+    private var currentHeroIndex: Int {
+        heroItems.isEmpty ? 0 : min(heroIndex, heroItems.count - 1)
+    }
+
+    private var heroItem: MediaItem? {
+        heroItems.isEmpty ? nil : heroItems[currentHeroIndex]
+    }
+
     private var heroArt: [String] {
         guard let item = heroItem else { return [] }
         return [item.backdrop, item.poster] + item.metadata.backdrops + item.metadata.images
     }
 
+    private var rotationTaskID: String {
+        "\(heroItems.map(\.contentKey).joined(separator: "|"))|\(active)|\(heroRotates)|\(reduceMotion)"
+    }
+
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            CinematicBackground(urls: heroArt, title: heroItem?.title ?? "OGTV")
+            CinematicBackground(
+                urls: heroArt,
+                title: heroItem?.title ?? "OGTV",
+                style: .ambient,
+                active: active
+            )
             GeometryReader { geometry in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 38) {
-                    header
-                    hero.frame(minHeight: geometry.size.height * 0.55, alignment: .bottom)
-                    if !api.previouslyWatchedItems.isEmpty { continueRail }
-                    rail("Popular Today", api.recommendationItems)
-                    if !api.theaterItems.isEmpty {
-                        rail("Now Playing in Theaters", api.theaterItems)
-                    } else {
-                        VStack(alignment: .leading, spacing: 16) {
-                            SectionHeading(eyebrow: "ON THE BIG SCREEN", title: "Now Playing in Theaters")
-                            if api.discoveryLoading { ProgressView().tint(OGTVTheme.accent) }
-                            else if let message = api.theaterMessage {
-                                Text(message).font(.system(size: 18)).foregroundStyle(OGTVTheme.textSecondary)
-                            }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 38) {
+                        header
+                        hero.frame(minHeight: geometry.size.height * 0.56, alignment: .bottom)
+                        if !api.previouslyWatchedItems.isEmpty { continueRail }
+                        if !api.recommendationItems.isEmpty { topTenRail }
+                        if !watchlist.saved.isEmpty {
+                            rail("My List", eyebrow: "SAVED FOR LATER", items: watchlist.items)
                         }
+                        theaterShelf
+                        episodeShelf
+                        Spacer(minLength: 170)
                     }
-                    rail("New Episodes", api.episodeItems)
-                    Spacer(minLength: 160)
+                    .padding(.horizontal, 72)
+                    .padding(.top, 42)
                 }
-                .padding(.horizontal, 72)
-                .padding(.top, 42)
             }
+        }
+        .onChange(of: heroControl) { _, newValue in
+            heroHasFocus = newValue != nil
+        }
+        .task(id: rotationTaskID) {
+            if heroIndex >= heroItems.count { heroIndex = 0 }
+            guard heroItems.count > 1, active, heroRotates, !reduceMotion else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(15))
+                } catch {
+                    return
+                }
+                guard !heroHasFocus, heroItems.count > 1 else { continue }
+                advanceHero()
             }
         }
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("OGTV").font(.system(size: 18, weight: .black)).tracking(4).foregroundStyle(OGTVTheme.accent)
-                Text("A private cinema. A living library.").font(.system(size: 22, weight: .medium, design: .serif)).foregroundStyle(.white.opacity(0.75))
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    Text("OGTV")
+                        .font(.system(size: 24, weight: .black))
+                        .tracking(5)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [OGTVTheme.accentSoft, OGTVTheme.accent, OGTVTheme.secondary],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                    Text("NEXT")
+                        .font(.system(size: 11, weight: .black))
+                        .tracking(2)
+                        .foregroundStyle(Color.black.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(OGTVTheme.accent, in: Capsule())
+                }
+                Text("A private cinema. A living library.")
+                    .font(.system(size: 19, weight: .medium, design: .serif))
+                    .foregroundStyle(.white.opacity(0.72))
             }
             Spacer()
             if api.databaseTotals.all > 0 {
-                Text("\(api.databaseTotals.all) TITLES").font(.system(size: 14, weight: .bold)).tracking(1.5).foregroundStyle(.white.opacity(0.58))
+                Label("\(api.databaseTotals.all) TITLES", systemImage: "square.stack.3d.up.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .tracking(1.5)
+                    .foregroundStyle(.white.opacity(0.62))
             }
-            Button { Task { await api.refreshAllHomeSnapshots() } } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(OGTVFocusStyle())
-                .focusEffectDisabled()
+            Button { startAmbient() } label: {
+                Image(systemName: "sparkles.tv")
+            }
+            .buttonStyle(CinemaIconButtonStyle())
+            .focusEffectDisabled()
+            .accessibilityLabel(Text("Start ambient mode"))
+            Button {
+                Task { await api.refreshAllHomeSnapshots() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(CinemaIconButtonStyle())
+            .focusEffectDisabled()
+            .disabled(api.feedLoading)
+            .opacity(api.feedLoading ? 0.55 : 1)
+            .accessibilityLabel(Text("Refresh home"))
         }
     }
 
     private var hero: some View {
-        HStack(alignment: .bottom, spacing: 30) {
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 18) {
-                Text(api.resumeWatchingItem == nil ? "FEATURED TONIGHT" : "CONTINUE WATCHING")
-                    .font(.system(size: 15, weight: .black)).tracking(2.8).foregroundStyle(OGTVTheme.accent)
-                Text(heroItem?.title ?? "Welcome to OGTV")
-                    .font(.system(size: 78, weight: .medium, design: .serif)).lineLimit(2).multilineTextAlignment(.trailing)
+        VStack(alignment: .trailing, spacing: 16) {
+            ZStack(alignment: .bottomTrailing) {
                 if let item = heroItem {
-                    HStack(spacing: 10) {
-                        if let year = item.year { MetadataPill(text: String(year)) }
-                        if !item.genres.isEmpty { MetadataPill(text: item.genres) }
-                        if let rating = item.rating { MetadataPill(text: String(format: "★ %.1f", rating), tint: .yellow) }
+                    heroContent(item)
+                        .id(item.contentKey)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: 16)),
+                            removal: .opacity
+                        ))
+                } else {
+                    VStack(alignment: .trailing, spacing: 30) {
+                        Text("A PRIVATE CINEMA")
+                            .font(.system(size: 15, weight: .black))
+                            .tracking(2.8)
+                            .foregroundStyle(OGTVTheme.accent)
+                        Text("Welcome to OGTV")
+                            .font(.system(size: 78, weight: .medium, design: .serif))
+                            .multilineTextAlignment(.trailing)
+                        Text("Your library, your films, your series. Press Up to open the shelves.")
+                            .font(.system(size: 21))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 700, alignment: .trailing)
                     }
-                    Text(item.overview.isEmpty ? "Ready when you are." : item.overview)
-                        .font(.system(size: 21)).foregroundStyle(.white.opacity(0.78)).lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: 760, alignment: .trailing)
-                    Button { if api.resumeWatchingItem == nil { open(item) } else { resume(item) } } label: { Label(api.resumeWatchingItem == nil ? "Enter the screening room" : "Continue your story", systemImage: api.resumeWatchingItem == nil ? "arrow.right" : "play.fill") }
-                        .font(.system(size: 21, weight: .bold)).buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
+                }
+            }
+            .animation(.easeInOut(duration: 0.55), value: heroItem?.contentKey)
+
+            if heroItems.count > 1 {
+                heroPager
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 340, alignment: .bottomTrailing)
+    }
+
+    @ViewBuilder
+    private func heroContent(_ item: MediaItem) -> some View {
+        let isResume = api.resumeWatchingItem?.contentKey == item.contentKey
+        let saved = watchlist.contains(item)
+        let progress: Double = item.durationSeconds > 0 && item.positionSeconds > 0
+            ? min(max(item.positionSeconds / item.durationSeconds, 0), 1)
+            : 0
+        VStack(alignment: .trailing, spacing: 17) {
+            HStack(spacing: 10) {
+                Text(isResume ? "CONTINUE WATCHING" : "FEATURED TONIGHT")
+                    .font(.system(size: 15, weight: .black))
+                    .tracking(2.8)
+                    .foregroundStyle(OGTVTheme.accent)
+                if isResume {
+                    Text("·")
+                        .foregroundStyle(OGTVTheme.accent.opacity(0.6))
+                    Text("PROGRESS")
+                        .font(.system(size: 12, weight: .black))
+                        .tracking(2)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            Text(item.title)
+                .font(.system(size: 80, weight: .medium, design: .serif))
+                .lineLimit(2)
+                .multilineTextAlignment(.trailing)
+                .shadow(color: .black.opacity(0.45), radius: 22, y: 8)
+            heroFacts(item)
+            Text(item.overview.isEmpty ? "Ready when you are." : item.overview)
+                .font(.system(size: 21))
+                .foregroundStyle(.white.opacity(0.78))
+                .lineLimit(3)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 780, alignment: .trailing)
+            if isResume, progress > 0 {
+                VStack(alignment: .trailing, spacing: 7) {
+                    CinemaProgressBar(value: progress, height: 6, tint: OGTVTheme.accent)
+                        .frame(width: 430)
+                    Text(heroProgressLabel(item, progress: progress))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.62))
+                }
+            }
+            HStack(spacing: 14) {
+                Button {
+                    if isResume { resume(item) } else { open(item) }
+                } label: {
+                    Label(isResume ? "Continue your story" : "Enter the screening room", systemImage: isResume ? "play.fill" : "arrow.right")
+                }
+                .buttonStyle(OGTVFocusStyle(prominent: true))
+                .focusEffectDisabled()
+                .focused($heroControl, equals: .primary)
+                .prefersDefaultFocus(prefersHeroFocus, in: focusScope)
+
+                Button {
+                    if isResume {
+                        open(item)
+                    } else {
+                        watchlist.toggle(item)
+                    }
+                } label: {
+                    Label(
+                        isResume ? "Details" : (saved ? "In My List" : "Add to My List"),
+                        systemImage: isResume ? "info.circle" : (saved ? "bookmark.fill" : "bookmark")
+                    )
+                }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+                .focused($heroControl, equals: .secondary)
+            }
+        }
+        .frame(maxWidth: 920, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder
+    private func heroFacts(_ item: MediaItem) -> some View {
+        let genres = splitGenres(item.genres)
+        HStack(spacing: 10) {
+            if let year = item.year { MetadataPill(text: String(year)) }
+            if let rating = item.rating {
+                MetadataPill(text: String(format: "%.1f", rating), tint: OGTVTheme.gold, systemImage: "star.fill")
+            }
+            ForEach(Array(genres.prefix(2)), id: \.self) { genre in
+                MetadataPill(text: genre)
+            }
+            if !item.runtime.isEmpty { MetadataPill(text: item.runtime) }
+        }
+    }
+
+    private var heroPager: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 7) {
+                ForEach(heroItems.indices, id: \.self) { index in
+                    Capsule()
+                        .fill(index == currentHeroIndex ? OGTVTheme.accent : Color.white.opacity(0.24))
+                        .frame(width: index == currentHeroIndex ? 26 : 8, height: 8)
+                }
+            }
+            .animation(.spring(response: 0.30, dampingFraction: 0.80), value: currentHeroIndex)
+            Button { advanceHero() } label: {
+                Image(systemName: "chevron.right")
+            }
+            .buttonStyle(CinemaIconButtonStyle(compact: true))
+            .focusEffectDisabled()
+            .focused($heroControl, equals: .next)
+            .accessibilityLabel(Text("Next featured title"))
+        }
+    }
+
+    private func advanceHero() {
+        guard heroItems.count > 1 else { return }
+        withAnimation(.easeInOut(duration: 0.65)) {
+            heroIndex = (currentHeroIndex + 1) % heroItems.count
+        }
+    }
+
+    private func heroProgressLabel(_ item: MediaItem, progress: Double) -> String {
+        let percent = Int((progress * 100).rounded())
+        let remaining = max(0, item.durationSeconds - item.positionSeconds)
+        let minutes = Int(remaining / 60)
+        if minutes >= 60 {
+            return "\(percent)% watched · \(minutes / 60)h \(minutes % 60)m left"
+        }
+        return "\(percent)% watched · \(max(1, minutes))m left"
+    }
+
+    private var continueRail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SectionHeading(
+                eyebrow: "PICK UP WHERE YOU LEFT OFF",
+                title: "Your viewing journal",
+                trailing: "\(api.previouslyWatchedItems.count) TITLES"
+            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 24) {
+                    ForEach(api.previouslyWatchedItems) { item in
+                        ContinueWatchingCard(
+                            item: item,
+                            resume: { resume(item) },
+                            remove: { removeFromJournal(item) }
+                        )
+                    }
+                }
+                .padding(.vertical, 18)
+            }
+        }
+    }
+
+    private func removeFromJournal(_ item: MediaItem) {
+        api.hidePreviouslyWatched(item)
+        Task { @MainActor in
+            await Task.yield()
+            if api.previouslyWatchedItems.isEmpty, heroControl == nil {
+                heroControl = .primary
+            }
+        }
+    }
+
+    private var topTenRail: some View {
+        let items = Array(api.recommendationItems.prefix(10))
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionHeading(
+                eyebrow: "DISCOVER",
+                title: "Popular Today",
+                trailing: items.isEmpty ? nil : "TOP \(items.count)"
+            )
+            if !items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .bottom, spacing: 24) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { pair in
+                            RankedHomeCard(item: pair.element, rank: pair.offset + 1, open: { open(pair.element) })
+                        }
+                    }
+                    .padding(.vertical, 18)
+                    .padding(.leading, 10)
                 }
             }
         }
-        .frame(minHeight: 330, alignment: .bottom)
     }
 
-    @ViewBuilder private func rail(_ title: String, _ items: [MediaItem]) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 16) {
-                SectionHeading(eyebrow: "DISCOVER", title: title, trailing: "\(items.count) TITLES")
+    @ViewBuilder
+    private var theaterShelf: some View {
+        if !api.theaterItems.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeading(
+                    eyebrow: "ON THE BIG SCREEN",
+                    title: "Now Playing in Theaters",
+                    trailing: "\(api.theaterItems.count) TITLES"
+                )
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 22) {
+                    LazyHStack(alignment: .top, spacing: 24) {
+                        ForEach(api.theaterItems) { item in
+                            WideHomeCard(item: item, open: { open(item) })
+                        }
+                    }
+                    .padding(.vertical, 18)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                SectionHeading(eyebrow: "ON THE BIG SCREEN", title: "Now Playing in Theaters")
+                if api.discoveryLoading {
+                    HStack(spacing: 14) {
+                        ProgressView().tint(OGTVTheme.accent)
+                        Text("Checking the theater snapshot…")
+                            .font(.system(size: 18))
+                            .foregroundStyle(OGTVTheme.textSecondary)
+                    }
+                } else if let message = api.theaterMessage {
+                    Text(message)
+                        .font(.system(size: 18))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var episodeShelf: some View {
+        if !api.episodeItems.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeading(
+                    eyebrow: "JUST IN",
+                    title: "New Episodes",
+                    trailing: "\(api.episodeItems.count) EPISODES"
+                )
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 22) {
+                        ForEach(api.episodeItems) { item in
+                            EpisodeHomeCard(item: item, open: { open(item) })
+                        }
+                    }
+                    .padding(.vertical, 18)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rail(_ title: String, eyebrow: String, items: [MediaItem]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeading(eyebrow: eyebrow, title: title, trailing: "\(items.count) TITLES")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(items) { item in
                             HomeCard(item: item, open: { open(item) })
                         }
@@ -263,32 +782,78 @@ private struct HomeExperience: View {
             }
         }
     }
+}
 
-    private var continueRail: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SectionHeading(eyebrow: "PICK UP WHERE YOU LEFT OFF", title: "Your viewing journal")
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 24) {
-                    ForEach(api.previouslyWatchedItems) { item in
-                        Button { resume(item) } label: {
-                            ZStack(alignment: .bottomLeading) {
-                                OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
-                                LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
-                                HStack(alignment: .bottom) {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(item.title).font(.system(size: 25, weight: .semibold, design: .serif)).lineLimit(1)
-                                        Text(item.kind == "tv" ? "Continue the series" : "Return to the film")
-                                            .font(.system(size: 15)).foregroundStyle(.white.opacity(0.68))
-                                    }
-                                    Spacer()
-                                    Image(systemName: "play.circle.fill").font(.system(size: 35)).foregroundStyle(OGTVTheme.accent)
-                                }.padding(22)
-                            }
-                            .frame(width: 400, height: 225).clipShape(RoundedRectangle(cornerRadius: 22))
-                        }.buttonStyle(PosterFocusStyle()).focusEffectDisabled()
+// MARK: - Home cards
+
+private struct ContinueWatchingCard: View {
+    let item: MediaItem
+    let resume: () -> Void
+    let remove: () -> Void
+
+    private var progress: Double {
+        guard item.durationSeconds > 0 else { return 0 }
+        return min(max(item.positionSeconds / item.durationSeconds, 0), 1)
+    }
+
+    private var subtitle: String {
+        if item.kind == "tv", let season = item.lastSeason, let episode = item.lastEpisode {
+            return "Continue the series · S\(season) E\(episode)"
+        }
+        return item.kind == "tv" ? "Continue the series" : "Return to the film"
+    }
+
+    private var progressLabel: String {
+        guard progress > 0 else { return "Saved position" }
+        let remaining = max(0, item.durationSeconds - item.positionSeconds)
+        let minutes = Int(remaining / 60)
+        let left = minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m left" : "\(max(1, minutes))m left"
+        return "\(Int((progress * 100).rounded()))% · \(left)"
+    }
+
+    var body: some View {
+        Button(action: resume) {
+            ZStack(alignment: .bottomLeading) {
+                OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
+                LinearGradient(colors: [.clear, .black.opacity(0.34), .black.opacity(0.94)], startPoint: .top, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 10) {
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(item.title)
+                                .font(.system(size: 26, weight: .semibold, design: .serif))
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(OGTVTheme.accent)
+                            .shadow(color: OGTVTheme.accent.opacity(0.45), radius: 12)
                     }
-                }.padding(.vertical, 18)
+                    if progress > 0 {
+                        CinemaProgressBar(value: progress, height: 5, tint: OGTVTheme.accent)
+                        Text(progressLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.64))
+                    }
+                }
+                .padding(22)
             }
+            .frame(width: 430, height: 242)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            }
+        }
+        .buttonStyle(PosterFocusStyle(cornerRadius: 24))
+        .focusEffectDisabled()
+        .contextMenu {
+            Button("Remove from Continue Watching", role: .destructive, action: remove)
         }
     }
 }
@@ -296,39 +861,328 @@ private struct HomeExperience: View {
 struct HomeCard: View {
     let item: MediaItem
     let open: () -> Void
+
+    private var progress: Double {
+        guard item.durationSeconds > 0, item.positionSeconds > 0 else { return 0 }
+        return min(max(item.positionSeconds / item.durationSeconds, 0), 1)
+    }
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 9) {
+                ZStack(alignment: .bottomLeading) {
+                    OGTVArtwork(url: item.poster, title: item.title)
+                        .frame(width: 215, height: 305)
+                    LinearGradient(colors: [.clear, .black.opacity(0.70)], startPoint: .center, endPoint: .bottom)
+                    if progress > 0 {
+                        CinemaProgressBar(value: progress, height: 5, tint: OGTVTheme.accent)
+                            .padding(.horizontal, 13)
+                            .padding(.bottom, 12)
+                    }
+                    if let rating = item.rating, rating > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill").font(.system(size: 11, weight: .bold))
+                            Text(String(format: "%.1f", rating)).font(.system(size: 13, weight: .bold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.64), in: Capsule())
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    }
+                }
+                .frame(width: 215, height: 305)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                }
+                Text(item.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                    .frame(width: 215, alignment: .leading)
+                HStack(spacing: 6) {
+                    if let year = item.year { Text(String(year)) }
+                    if item.year != nil { Text("·") }
+                    Text(item.kind == "tv" ? "Series" : "Film")
+                    if !item.runtime.isEmpty {
+                        Text("·")
+                        Text(item.runtime)
+                    }
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(OGTVTheme.textTertiary)
+                .lineLimit(1)
+                .frame(width: 215, alignment: .leading)
+            }
+        }
+        .buttonStyle(PosterFocusStyle(cornerRadius: 18))
+        .focusEffectDisabled()
+    }
+}
+
+private struct RankedHomeCard: View {
+    let item: MediaItem
+    let rank: Int
+    let open: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Text(String(format: "%02d", rank))
+                .font(.system(size: 150, weight: .black, design: .rounded))
+                .lineLimit(1)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.46), OGTVTheme.accent.opacity(0.10)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .shadow(color: OGTVTheme.accent.opacity(0.24), radius: 18, y: 6)
+                .offset(x: -8, y: -36)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            HomeCard(item: item, open: open)
+                .padding(.leading, 62)
+        }
+        .frame(width: 290, height: 361, alignment: .bottomLeading)
+    }
+}
+
+private struct WideHomeCard: View {
+    let item: MediaItem
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            ZStack(alignment: .bottomLeading) {
+                OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
+                    .frame(width: 430, height: 242)
+                LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.title)
+                        .font(.system(size: 25, weight: .semibold, design: .serif))
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        if let year = item.year { Text(String(year)) }
+                        if let rating = item.rating { Text(String(format: "★ %.1f", rating)).foregroundStyle(OGTVTheme.gold) }
+                        if let genre = splitGenres(item.genres).first { Text(genre) }
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.74))
+                    .lineLimit(1)
+                }
+                .padding(22)
+            }
+            .frame(width: 430, height: 242)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            }
+        }
+        .buttonStyle(PosterFocusStyle(cornerRadius: 22))
+        .focusEffectDisabled()
+    }
+}
+
+private struct EpisodeHomeCard: View {
+    let item: MediaItem
+    let open: () -> Void
+
+    private var episodeLabel: String {
+        if item.season > 0, item.episode > 0 {
+            return "S\(item.season) · E\(item.episode)"
+        }
+        return item.kind == "tv" ? "SERIES" : "FILM"
+    }
+
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 10) {
-                OGTVArtwork(url: item.poster, title: item.title)
-                    .frame(width: 215, height: 305)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(alignment: .bottom) {
-                        LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                ZStack(alignment: .bottomLeading) {
+                    OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
+                        .frame(width: 380, height: 214)
+                    LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(episodeLabel.uppercased())
+                            .font(.system(size: 12, weight: .black))
+                            .tracking(1.7)
+                            .foregroundStyle(OGTVTheme.accent)
+                        Text(item.title)
+                            .font(.system(size: 22, weight: .semibold, design: .serif))
+                            .lineLimit(1)
                     }
-                    .overlay(alignment: .bottomLeading) {
-                        if item.positionSeconds > 0, item.durationSeconds > 0 {
-                            ProgressView(value: min(item.positionSeconds / item.durationSeconds, 1))
-                                .tint(OGTVTheme.accent).padding(10)
-                        }
-                    }
-                Text(item.title).font(.system(size: 17, weight: .semibold)).lineLimit(1).frame(width: 215, alignment: .leading)
+                    .padding(18)
+                }
+                .frame(width: 380, height: 214)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                }
+                if !item.overview.isEmpty {
+                    Text(item.overview)
+                        .font(.system(size: 15))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                        .lineLimit(2)
+                        .frame(width: 380, alignment: .leading)
+                }
             }
         }
-        .buttonStyle(PosterFocusStyle())
+        .buttonStyle(PosterFocusStyle(cornerRadius: 20))
         .focusEffectDisabled()
     }
 }
 
 struct PosterFocusStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 20
     @Environment(\.isFocused) private var focused
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .focusEffectDisabled()
-            .scaleEffect(focused ? 1.06 : 1)
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused ? OGTVTheme.accent : .clear, lineWidth: 2).padding(-5))
-            .shadow(color: focused ? OGTVTheme.accent.opacity(0.25) : .clear, radius: 18)
+            .scaleEffect(configuration.isPressed ? 0.98 : (focused ? 1.055 : 1))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius + 3, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: focused
+                                ? [OGTVTheme.accentSoft, OGTVTheme.accent, OGTVTheme.secondary]
+                                : [Color.clear, Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: focused ? 2.5 : 0
+                    )
+                    .padding(-5)
+            }
+            .shadow(color: focused ? OGTVTheme.accent.opacity(0.32) : .clear, radius: 22, y: 10)
             .brightness(configuration.isPressed ? -0.12 : 0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.8), value: focused)
+            .offset(y: focused ? -4 : 0)
+            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: focused)
     }
+}
+
+// MARK: - Ambient mode
+
+private struct AmbientCinemaView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let items: [MediaItem]
+    let close: () -> Void
+    @State private var index = 0
+
+    private var usable: [MediaItem] {
+        items.filter { !($0.backdrop.isEmpty && $0.poster.isEmpty) }
+    }
+
+    private var item: MediaItem? {
+        usable.isEmpty ? nil : usable[index % usable.count]
+    }
+
+    private var art: [String] {
+        guard let item else { return [] }
+        return [item.backdrop, item.poster] + item.metadata.backdrops + item.metadata.images
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            CinematicBackground(
+                urls: art,
+                title: item?.title ?? "OGTV Ambient",
+                style: .screening,
+                active: true
+            )
+            LinearGradient(colors: [.clear, .black.opacity(0.86)], startPoint: .center, endPoint: .bottom)
+
+            VStack(alignment: .leading, spacing: 22) {
+                Spacer()
+                HStack(alignment: .bottom, spacing: 30) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("OGTV AMBIENT")
+                            .font(.system(size: 13, weight: .black))
+                            .tracking(3)
+                            .foregroundStyle(OGTVTheme.accent)
+                        Text(item?.title ?? "Your cinema, in motion.")
+                            .font(.system(size: 68, weight: .medium, design: .serif))
+                            .lineLimit(2)
+                            .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
+                        if let item {
+                            HStack(spacing: 10) {
+                                if let year = item.year { MetadataPill(text: String(year)) }
+                                if let rating = item.rating {
+                                    MetadataPill(text: String(format: "%.1f", rating), tint: OGTVTheme.gold, systemImage: "star.fill")
+                                }
+                                if !item.genres.isEmpty { MetadataPill(text: splitGenres(item.genres).prefix(2).joined(separator: " · ")) }
+                            }
+                            if !item.overview.isEmpty {
+                                Text(item.overview)
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(.white.opacity(0.76))
+                                    .lineLimit(2)
+                                    .frame(maxWidth: 900, alignment: .leading)
+                            }
+                        }
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(context.date, style: .time)
+                                .font(.system(size: 58, weight: .light, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                        }
+                        Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.70))
+                    }
+                }
+                HStack(spacing: 14) {
+                    if usable.count > 1 {
+                        Button { advance() } label: {
+                            Label("Next backdrop", systemImage: "arrow.right")
+                        }
+                        .buttonStyle(OGTVFocusStyle())
+                        .focusEffectDisabled()
+                    }
+                    Button("Exit ambient") { close() }
+                        .buttonStyle(OGTVFocusStyle(prominent: true))
+                        .focusEffectDisabled()
+                    Spacer()
+                    Text("Press Menu to leave ambient mode")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .padding(.horizontal, 72)
+            .padding(.bottom, 60)
+        }
+        .ignoresSafeArea()
+        .onExitCommand(perform: close)
+        .task(id: usable.count) {
+            guard usable.count > 1, !reduceMotion else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(14))
+                } catch {
+                    return
+                }
+                advance()
+            }
+        }
+    }
+
+    private func advance() {
+        guard usable.count > 1 else { return }
+        withAnimation(.easeInOut(duration: 0.9)) {
+            index = (index + 1) % usable.count
+        }
+    }
+}
+
+private func splitGenres(_ raw: String) -> [String] {
+    raw.split(whereSeparator: { $0 == "," || $0 == "|" || $0 == "/" })
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
 }

@@ -1,61 +1,104 @@
 import SwiftUI
+import Foundation
 
 struct CollectionsExperience: View {
     @EnvironmentObject private var api: APIClient
     var navigationFocus: FocusState<LibraryNavigationFocus?>.Binding
     @Binding var lastFocusedCard: String?
     let returnRequest: Int
+    var active: Bool = true
     @State private var groups: [MovieGroup] = []
     @State private var selected: MovieGroup?
     @State private var loading = false
     @State private var error: String?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 28) {
-                    SectionHeading(eyebrow: "CONNECTED WORLDS", title: "Collections", trailing: "\(groups.count) COLLECTIONS")
+        ZStack {
+            CinemaAtmosphereView(
+                palette: .brand,
+                style: .library,
+                intensity: 0.62,
+                active: active && selected == nil
+            )
+            .ignoresSafeArea()
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 26) {
+                    SectionHeading(
+                        eyebrow: "CONNECTED WORLDS",
+                        title: "Collections",
+                        trailing: groups.isEmpty ? nil : "\(groups.count) COLLECTIONS"
+                    )
                     Text("Explore a whole story, one film at a time.")
-                        .font(.system(size: 21)).foregroundStyle(OGTVTheme.textSecondary)
-                    if loading { ProgressView().tint(OGTVTheme.accent) }
+                        .font(.system(size: 21))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+
+                    if loading, groups.isEmpty {
+                        VStack(spacing: 20) {
+                            CinemaOrb(size: 84)
+                            Text("Gathering connected worlds")
+                                .font(.system(size: 30, weight: .semibold, design: .serif))
+                            Text("Reading your collection index…")
+                                .font(.system(size: 18))
+                                .foregroundStyle(OGTVTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 70)
+                        .ogtvGlass(cornerRadius: 28)
+                    }
                     if let error {
-                        Text(error).foregroundStyle(OGTVTheme.warning)
-                        Button("Try again") { Task { await load() } }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                        VStack(spacing: 16) {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(OGTVTheme.warning)
+                            Button("Try again") { Task { await load() } }
+                                .buttonStyle(OGTVFocusStyle(prominent: true))
+                                .focusEffectDisabled()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(32)
+                        .ogtvGlass(cornerRadius: 28)
                     }
                     if !loading, error == nil, groups.isEmpty {
-                        Text("Collections will appear here as your library discovers connected films.")
-                            .foregroundStyle(OGTVTheme.textSecondary).padding(.vertical, 40)
+                        VStack(spacing: 20) {
+                            CinemaOrb(size: 82)
+                            Text("No collections yet")
+                                .font(.system(size: 32, weight: .semibold, design: .serif))
+                            Text("Collections will appear here as your library discovers connected films.")
+                                .font(.system(size: 18))
+                                .foregroundStyle(OGTVTheme.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 620)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 64)
+                        .ogtvGlass(cornerRadius: 28)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 30)], spacing: 36) {
                         ForEach(groups) { group in
-                            Button { selected = group } label: {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    OGTVArtwork(url: group.poster.isEmpty ? (group.members.first?.poster ?? "") : group.poster, title: group.name)
-                                        .frame(width: 260, height: 365)
-                                        .clipShape(RoundedRectangle(cornerRadius: 20))
-                                    Text(group.name).font(.system(size: 23, weight: .semibold, design: .serif)).lineLimit(2)
-                                    Text("\(group.releasedMembers.filter(\.inDatabase).count) of \(group.releasedMembers.count) films in your library")
-                                        .font(.system(size: 15)).foregroundStyle(OGTVTheme.textSecondary)
-                                }.frame(width: 260, alignment: .leading)
-                            }
-                            .buttonStyle(PosterFocusStyle()).focusEffectDisabled()
-                            .id("collection:\(group.id)")
-                            .focused(navigationFocus, equals: .card("collection:\(group.id)"))
+                            collectionCard(group)
+                                .id("collection:\(group.id)")
+                                .focused(navigationFocus, equals: .card("collection:\(group.id)"))
                         }
                     }
                     Spacer(minLength: 160)
-                }.padding(.horizontal, 72).padding(.top, 54)
+                }
+                .padding(.horizontal, 72)
+                .padding(.top, 54)
             }
             .onExitCommand { navigationFocus.wrappedValue = .dock(3) }
             .onChange(of: navigationFocus.wrappedValue) { _, target in
                 if case .card(let id) = target, id.hasPrefix("collection:") { lastFocusedCard = id }
             }
             .onChange(of: returnRequest) { _, _ in
-                let valid = lastFocusedCard.flatMap { saved in groups.contains(where: { "collection:\($0.id)" == saved }) ? saved : nil }
+                let valid = lastFocusedCard.flatMap { saved in
+                    groups.contains(where: { "collection:\($0.id)" == saved }) ? saved : nil
+                }
                 guard let id = valid ?? groups.first.map({ "collection:\($0.id)" }) else { return }
                 proxy.scrollTo(id)
                 Task { @MainActor in await Task.yield(); navigationFocus.wrappedValue = .card(id) }
             }
+        }
         }
         .task { await load() }
         .fullScreenCover(item: $selected, onDismiss: {
@@ -69,17 +112,75 @@ struct CollectionsExperience: View {
         }
     }
 
+    private func collectionCard(_ group: MovieGroup) -> some View {
+        let released = group.releasedMembers
+        let inLibrary = released.filter(\.inDatabase).count
+        let fraction = released.isEmpty ? 0 : Double(inLibrary) / Double(released.count)
+        return Button { selected = group } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack(alignment: .bottomLeading) {
+                    OGTVArtwork(
+                        url: group.poster.isEmpty ? (group.members.first?.poster ?? "") : group.poster,
+                        title: group.name
+                    )
+                    .frame(width: 260, height: 365)
+                    LinearGradient(colors: [.clear, .black.opacity(0.86)], startPoint: .center, endPoint: .bottom)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("CONNECTED WORLD")
+                            .font(.system(size: 11, weight: .black))
+                            .tracking(1.8)
+                            .foregroundStyle(OGTVTheme.accent)
+                        Text(group.name)
+                            .font(.system(size: 24, weight: .semibold, design: .serif))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(18)
+                }
+                .frame(width: 260, height: 365)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                }
+                HStack(spacing: 8) {
+                    Text("\(inLibrary) of \(released.count) films in your library")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                    Spacer(minLength: 0)
+                    if !released.isEmpty, inLibrary == released.count {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(OGTVTheme.success)
+                    }
+                }
+                .frame(width: 260)
+                CinemaProgressBar(value: fraction, height: 4, tint: OGTVTheme.accent)
+                    .frame(width: 260)
+            }
+            .frame(width: 260, alignment: .leading)
+        }
+        .buttonStyle(PosterFocusStyle(cornerRadius: 20))
+        .focusEffectDisabled()
+    }
+
     private func load() async {
-        loading = true; error = nil
+        loading = true
+        error = nil
         defer { loading = false }
-        do { groups = try await api.loadCollections().filter { !$0.releasedMembers.isEmpty } }
-        catch is CancellationError { }
-        catch { self.error = error.localizedDescription }
+        do {
+            groups = try await api.loadCollections().filter { !$0.releasedMembers.isEmpty }
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
 private struct CollectionWorldExperience: View {
     @EnvironmentObject private var api: APIClient
+    @Environment(\.resetFocus) private var resetFocus
+    @Namespace private var pickerFocus
     let group: MovieGroup
     let close: () -> Void
     @State private var refreshed: MovieGroup?
@@ -90,6 +191,10 @@ private struct CollectionWorldExperience: View {
     @State private var busy = false
     @State private var progress = 0.0
     @State private var message: String?
+    @State private var workTask: Task<Void, Never>?
+    @State private var selectingMemberID: String?
+    @FocusState private var focusedMemberID: String?
+
     private var content: MovieGroup { refreshed ?? group }
     private var members: [MovieGroupMember] {
         content.releasedMembers.sorted { a, b in
@@ -100,106 +205,292 @@ private struct CollectionWorldExperience: View {
             return a.tmdbID < b.tmdbID
         }
     }
+    private var inLibraryCount: Int { members.filter(\.inDatabase).count }
+    private var art: [String] {
+        var seen = Set<String>()
+        var urls: [String] = [content.poster]
+        for member in members {
+            if !member.backdrop.isEmpty, seen.insert(member.backdrop).inserted { urls.append(member.backdrop) }
+        }
+        for member in members {
+            if !member.poster.isEmpty, seen.insert(member.poster).inserted { urls.append(member.poster) }
+        }
+        return urls
+    }
+    private var libraryFraction: Double {
+        members.isEmpty ? 0 : Double(inLibraryCount) / Double(members.count)
+    }
 
     var body: some View {
         ZStack {
-            CinematicBackground(urls: [group.members.first?.backdrop ?? "", group.poster], title: group.name)
+            CinematicBackground(
+                urls: art,
+                title: content.name,
+                style: .collection,
+                active: opened == nil
+            )
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 30) {
-                    Spacer(minLength: 200)
-                    Text("CONNECTED WORLDS").font(.system(size: 14, weight: .black)).tracking(3).foregroundStyle(OGTVTheme.accent)
-                    Text(content.name).font(.system(size: 64, weight: .medium, design: .serif))
-                    Text("\(members.filter(\.inDatabase).count) films in your library · \(members.count) released films")
-                        .font(.system(size: 21)).foregroundStyle(OGTVTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 24) {
+                    Spacer(minLength: 150)
+                    Text("CONNECTED WORLDS")
+                        .font(.system(size: 14, weight: .black))
+                        .tracking(3)
+                        .foregroundStyle(OGTVTheme.accent)
+                    Text(content.name)
+                        .font(.system(size: 64, weight: .medium, design: .serif))
+                        .lineLimit(2)
+                        .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
                     HStack(spacing: 14) {
-                        Button("Release order") { storyOrder = false }.buttonStyle(OGTVFocusStyle(prominent: !storyOrder)).focusEffectDisabled()
+                        MetadataPill(text: "\(inLibraryCount) films in your library", systemImage: "books.vertical.fill")
+                        MetadataPill(text: "\(members.count) released films")
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        CinemaProgressBar(value: libraryFraction, height: 5, tint: OGTVTheme.accent)
+                            .frame(width: 420)
+                        Text("\(inLibraryCount) of \(members.count) chapters ready to watch")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(OGTVTheme.textSecondary)
+                    }
+                    HStack(spacing: 14) {
+                        Button("Release order") { storyOrder = false }
+                            .buttonStyle(OGTVFocusStyle(prominent: !storyOrder))
+                            .focusEffectDisabled()
                         if content.supportedSorts.contains("story_order") || content.supportedSorts.contains("story") {
-                            Button("Story order") { storyOrder = true }.buttonStyle(OGTVFocusStyle(prominent: storyOrder)).focusEffectDisabled()
+                            Button("Story order") { storyOrder = true }
+                                .buttonStyle(OGTVFocusStyle(prominent: storyOrder))
+                                .focusEffectDisabled()
                         }
                     }
-                    if let message { Text(message).foregroundStyle(OGTVTheme.warning) }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 30) {
-                            ForEach(members) { member in memberCard(member) }
-                        }.padding(.vertical, 20)
+                    if let message {
+                        Label(message, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(OGTVTheme.warning)
                     }
-                    if members.isEmpty { Text("No films are listed in this collection yet.").foregroundStyle(OGTVTheme.textSecondary) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 28) {
+                            ForEach(Array(members.enumerated()), id: \.offset) { pair in
+                                memberCard(pair.element, number: pair.offset + 1)
+                            }
+                        }
+                        .padding(.vertical, 18)
+                    }
+                    if members.isEmpty {
+                        Text("No films are listed in this collection yet.")
+                            .foregroundStyle(OGTVTheme.textSecondary)
+                    }
                     Spacer(minLength: 60)
-                }.padding(.horizontal, 72).padding(.bottom, 40)
+                }
+                .padding(.horizontal, 72)
+                .padding(.bottom, 40)
             }
+            .disabled(busy || !candidates.isEmpty)
+            .allowsHitTesting(!busy && candidates.isEmpty)
             if busy {
-                VStack(spacing: 18) {
-                    Text(expectedTitle).font(.system(size: 26, weight: .semibold, design: .serif))
-                    ProgressView(value: progress, total: 100).frame(width: 450).tint(OGTVTheme.accent)
-                    Text(progress > 0 ? "Adding to your library · \(Int(progress))%" : "Finding your film")
-                }.padding(40).ogtvGlass()
+                busyOverlay
             }
-            if !candidates.isEmpty { candidatePicker }
+            if !candidates.isEmpty {
+                Color.black.opacity(0.62).ignoresSafeArea()
+                candidatePicker
+            }
         }
-        .onExitCommand { if !candidates.isEmpty { candidates = [] } else { close() } }
+        .onExitCommand {
+            if busy { return }
+            if !candidates.isEmpty {
+                dismissCandidates()
+            } else {
+                close()
+            }
+        }
         .task {
             storyOrder = content.selectedSort == "story_order" || content.selectedSort == "story"
             await refresh()
         }
-        .fullScreenCover(item: $opened, onDismiss: { Task { await refresh() } }) { movie in
+        .onDisappear { workTask?.cancel() }
+        .fullScreenCover(item: $opened, onDismiss: {
+            if let selectingMemberID { restoreMemberFocus(selectingMemberID) }
+            Task { await refresh() }
+        }) { movie in
             DetailExperience(item: movie, close: { opened = nil }).environmentObject(api)
         }
     }
 
-    private func memberCard(_ member: MovieGroupMember) -> some View {
+    private var busyOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.48).ignoresSafeArea()
+            VStack(spacing: 18) {
+                CinemaOrb(size: 64)
+                Text(expectedTitle)
+                    .font(.system(size: 28, weight: .semibold, design: .serif))
+                    .multilineTextAlignment(.center)
+                CinemaProgressBar(value: progress / 100, height: 6, tint: OGTVTheme.accent)
+                    .frame(width: 450)
+                Text(progress > 0 ? "Adding to your library · \(Int(progress))%" : "Finding your film")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+            }
+            .padding(38)
+            .frame(maxWidth: 560)
+            .ogtvGlass(cornerRadius: 30)
+        }
+    }
+
+    private func memberCard(_ member: MovieGroupMember, number: Int) -> some View {
         Button { select(member) } label: {
             VStack(alignment: .leading, spacing: 12) {
-                OGTVArtwork(url: member.poster, title: member.title).frame(width: 210, height: 310)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                Text(member.title).font(.system(size: 21, weight: .semibold)).lineLimit(2)
-                if let year = member.year { Text(String(year)).font(.system(size: 15)).foregroundStyle(OGTVTheme.textSecondary) }
-                Label(member.inDatabase ? "In your library" : "Find and add", systemImage: member.inDatabase ? "checkmark.circle" : "plus.circle")
-                    .font(.system(size: 14)).foregroundStyle(member.inDatabase ? OGTVTheme.success : OGTVTheme.accent)
-                if let phase = member.phase { Text("PHASE \(phase)").font(.system(size: 12, weight: .bold)).foregroundStyle(OGTVTheme.textSecondary) }
-            }.frame(width: 210, alignment: .leading)
-        }.buttonStyle(PosterFocusStyle()).focusEffectDisabled().disabled(busy)
+                ZStack(alignment: .topLeading) {
+                    OGTVArtwork(url: member.poster, title: member.title)
+                        .frame(width: 214, height: 316)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        }
+                    Text(String(format: "%02d", number))
+                        .font(.system(size: 15, weight: .black, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.66), in: Capsule())
+                        .padding(12)
+                }
+                .frame(width: 214, height: 316)
+                Text(member.title)
+                    .font(.system(size: 21, weight: .semibold))
+                    .lineLimit(2)
+                    .frame(width: 214, height: 52, alignment: .topLeading)
+                HStack(spacing: 8) {
+                    if let year = member.year { Text(String(year)) }
+                    if let phase = member.phase { Text("PHASE \(phase)") }
+                    if !member.saga.isEmpty { Text(member.saga.uppercased()).lineLimit(1) }
+                }
+                .font(.system(size: 12, weight: .bold))
+                .tracking(0.8)
+                .foregroundStyle(OGTVTheme.textSecondary)
+                Label(member.inDatabase ? "In your library" : "Find and add", systemImage: member.inDatabase ? "checkmark.circle.fill" : "plus.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(member.inDatabase ? OGTVTheme.success : OGTVTheme.accent)
+            }
+            .frame(width: 214, alignment: .leading)
+        }
+        .buttonStyle(PosterFocusStyle(cornerRadius: 18))
+        .focusEffectDisabled()
+        .focused($focusedMemberID, equals: member.id)
+        .disabled(busy)
     }
 
     private var candidatePicker: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text("Choose the matching film").font(.system(size: 30, weight: .semibold, design: .serif))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 25) { ForEach(candidates) { item in HomeCard(item: item, open: { importTitle(item) }) } }.padding(15)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("MATCH FOUND")
+                        .font(.system(size: 12, weight: .black))
+                        .tracking(2.2)
+                        .foregroundStyle(OGTVTheme.accent)
+                    Text("Choose the matching film")
+                        .font(.system(size: 32, weight: .semibold, design: .serif))
+                    Text(expectedTitle)
+                        .font(.system(size: 17))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                }
+                Spacer()
             }
-            Button("Cancel") { candidates = [] }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
-        }.padding(40).frame(maxWidth: 1400).background(OGTVTheme.background.opacity(0.97)).ogtvGlass()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(candidates) { item in
+                        HomeCard(item: item, open: { importTitle(item) })
+                            .prefersDefaultFocus(item.contentKey == candidates.first?.contentKey, in: pickerFocus)
+                    }
+                }
+                .padding(15)
+            }
+            Button("Cancel") { dismissCandidates() }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+        }
+        .padding(38)
+        .frame(maxWidth: 1400)
+        .ogtvGlass(cornerRadius: 32)
+        .focusScope(pickerFocus)
     }
 
     private func select(_ member: MovieGroupMember) {
         guard !busy else { return }
-        busy = true; progress = 0; message = nil; expectedTitle = member.title
-        Task {
+        busy = true
+        progress = 0
+        message = nil
+        expectedTitle = member.title
+        selectingMemberID = member.id
+        workTask?.cancel()
+        workTask = Task {
             defer { busy = false }
             do {
                 if member.inDatabase, let key = member.contentKey {
-                    opened = try await api.loadTitle(key, refresh: true)
+                    let loaded = try await api.loadTitle(key, refresh: true)
+                    try Task.checkCancellation()
+                    opened = loaded
                 } else {
                     let response = try await api.searchProvider(member.providerSearchQuery)
+                    try Task.checkCancellation()
                     candidates = response.results
-                    if candidates.isEmpty { message = "No matching film was found. Try again later." }
+                    if candidates.isEmpty {
+                        message = "No matching film was found. Try again later."
+                        restoreMemberFocus(member.id)
+                    } else {
+                        Task { @MainActor in
+                            await Task.yield()
+                            resetFocus(in: pickerFocus)
+                        }
+                    }
                 }
-            } catch { message = error.localizedDescription }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled {
+                    message = error.localizedDescription
+                    restoreMemberFocus(member.id)
+                }
+            }
         }
     }
+
+    private func dismissCandidates() {
+        candidates = []
+        if let selectingMemberID { restoreMemberFocus(selectingMemberID) }
+    }
+
+    private func restoreMemberFocus(_ id: String) {
+        Task { @MainActor in
+            await Task.yield()
+            focusedMemberID = id
+        }
+    }
+
     private func importTitle(_ item: MediaItem) {
         guard !busy else { return }
-        candidates = []; busy = true; progress = 0
-        Task {
+        candidates = []
+        busy = true
+        progress = 0
+        workTask?.cancel()
+        workTask = Task {
             defer { busy = false }
             do {
-                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: expectedTitle) { value, _, _ in progress = value }
+                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: expectedTitle) { value, _, _ in
+                    progress = value
+                }
+                try Task.checkCancellation()
                 api.promoteImportedTitle(title)
                 await refresh()
+                try Task.checkCancellation()
                 opened = title
-            } catch { message = error.localizedDescription }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
         }
     }
+
     private func refresh() async {
-        if let groups = try? await api.loadCollections(), let updated = groups.first(where: { $0.id == group.id }) { refreshed = updated }
+        if let groups = try? await api.loadCollections(), let updated = groups.first(where: { $0.id == group.id }) {
+            refreshed = updated
+        }
     }
 }

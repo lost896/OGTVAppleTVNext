@@ -1,6 +1,6 @@
 import Foundation
 
-private struct CatalogQuery: Equatable {
+struct CatalogQuery: Equatable {
     var bestRated = false
     var minimumRating: Double?
     var year: Int?
@@ -26,6 +26,8 @@ final class APIClient: ObservableObject {
     @Published private(set) var latestWatchEntry: MediaItem?
     @Published private(set) var resumeWatchingItem: MediaItem?
     @Published private(set) var loadingMoreCatalogKinds = Set<String>()
+    @Published private(set) var catalogFilters: [String: CatalogQuery] = [:]
+    @Published private(set) var catalogGenres: [String: [String]] = [:]
     private var baseURL = URL(string: "http://192.168.0.11:47832")!
     private let serviceDiscovery = OGTVServiceDiscovery()
     private var catalogByKey: [String: MediaItem] = [:]
@@ -35,6 +37,9 @@ final class APIClient: ObservableObject {
     private var activeEpisodeFeed = "new"
     private var catalogOffsets: [String: Int] = [:]
     private var catalogQueries: [String: CatalogQuery] = [:]
+    private var catalogAppliedFilters: [String: CatalogQuery] = [:]
+    private var catalogFilterTokens: [String: Int] = [:]
+    private var catalogFilterSequence = 0
     private var catalogTotals: [String: Int] = [:]
     private var exhaustedCatalogKinds = Set<String>()
     private var pendingWatchProgress: [String: WatchProgress] = [:]
@@ -51,6 +56,16 @@ final class APIClient: ObservableObject {
         components.reduce(baseURL) { url, component in
             url.appendingPathComponent(component)
         }
+    }
+
+    var serverLabel: String {
+        guard let host = baseURL.host, !host.isEmpty else { return baseURL.absoluteString }
+        if let port = baseURL.port { return "\(host):\(port)" }
+        return host
+    }
+
+    func catalogFilter(kind: String) -> CatalogQuery {
+        catalogFilters[kind] ?? CatalogQuery()
     }
 
     func artworkURL(_ rawURL: String) -> URL? {
@@ -305,8 +320,11 @@ final class APIClient: ObservableObject {
     private func fetchCatalog(kind: String) async throws -> (items: [MediaItem], total: Int) {
         let query = CatalogQuery()
         catalogQueries[kind] = query
+        catalogFilters[kind] = query
         let page = try await fetchCatalogPage(kind: kind, offset: 0, query: query)
         let items = page.items.filter(\.isDisplayableDatabaseEntry)
+        catalogAppliedFilters[kind] = query
+        rememberGenres(items, kind: kind)
         let next = page.nextOffset ?? page.items.count
         catalogOffsets[kind] = next
         catalogTotals[kind] = page.total ?? items.count
@@ -393,18 +411,33 @@ final class APIClient: ObservableObject {
             year: year,
             genre: genre
         )
+        let previous = catalogAppliedFilters[kind] ?? CatalogQuery()
+        catalogFilterSequence += 1
+        let token = catalogFilterSequence
+        catalogFilterTokens[kind] = token
         catalogQueries[kind] = query
+        catalogFilters[kind] = query
         loadingMoreCatalogKinds.insert(kind)
-        defer { loadingMoreCatalogKinds.remove(kind) }
+        defer {
+            // A superseded request must not clear the loading state of the
+            // request that replaced it.
+            if catalogFilterTokens[kind] == token {
+                loadingMoreCatalogKinds.remove(kind)
+            }
+        }
         do {
             let page = try await fetchCatalogPage(kind: kind, offset: 0, query: query)
             guard catalogQueries[kind] == query else { return }
+            catalogAppliedFilters[kind] = query
             let replacement = page.items.filter(\.isDisplayableDatabaseEntry)
             if kind == "movie" { movieItems = replacement } else { tvItems = replacement }
             for item in replacement { catalogByKey[item.contentKey] = item }
             let next = page.nextOffset ?? page.items.count
             catalogOffsets[kind] = next
             catalogTotals[kind] = page.total ?? replacement.count
+            if query == CatalogQuery() {
+                rememberGenres(replacement, kind: kind)
+            }
             if page.items.isEmpty || page.total.map({ next >= $0 }) == true {
                 exhaustedCatalogKinds.insert(kind)
             } else {
@@ -412,8 +445,26 @@ final class APIClient: ObservableObject {
             }
         } catch {
             guard catalogQueries[kind] == query else { return }
+            catalogQueries[kind] = previous
+            catalogFilters[kind] = previous
             feedMessage = "CATALOG FILTER FAILED: \(error.localizedDescription)"
         }
+    }
+
+    private func rememberGenres(_ source: [MediaItem], kind: String) {
+        var counts: [String: Int] = [:]
+        for item in source {
+            for raw in item.genres.split(whereSeparator: { $0 == "," || $0 == "|" || $0 == "/" }) {
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { counts[name, default: 0] += 1 }
+            }
+        }
+        let top = counts.sorted { left, right in
+            left.value == right.value ? left.key < right.key : left.value > right.value
+        }
+        .prefix(9)
+        .map { $0.key }
+        catalogGenres[kind] = Array(top)
     }
 
     func promoteImportedTitle(_ title: MediaItem) {

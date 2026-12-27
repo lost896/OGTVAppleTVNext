@@ -1,14 +1,19 @@
 import SwiftUI
 import AVKit
+import Foundation
 
 struct DetailExperience: View {
     @EnvironmentObject private var api: APIClient
     @EnvironmentObject private var playbackLifecycle: PlaybackLifecycle
+    @EnvironmentObject private var watchlist: WatchlistStore
     @Environment(\.scenePhase) private var scenePhase
     let item: MediaItem
     let close: () -> Void
     var autoplay = false
     var resumeEntry: MediaItem? = nil
+
+    @AppStorage("ogtv.upnext.autoplay") private var autoplayNext = true
+    @AppStorage("ogtv.upnext.seconds") private var nextSeconds = 5.0
     @State private var detail: MediaItem?
     @State private var season = 1
     @State private var expanded = Set<String>()
@@ -30,121 +35,360 @@ struct DetailExperience: View {
     @State private var playbackTask: Task<Void, Never>?
     @State private var playbackFailure: String?
     @State private var pendingRetry: (key: String, episode: EpisodeRecord?, position: Double)?
+    @State private var selectedBackdrop: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: String?
+    @FocusState private var upNextFocused: Bool
+
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
     private var seasons: [Int] { Array(Set(episodes.map(\.season))).sorted() }
     private var visible: [EpisodeRecord] { episodes.filter { $0.season == season } }
     private func key(_ ep: EpisodeRecord) -> String { ep.episodeKey ?? "\(content.contentKey):s\(ep.season):e\(ep.episode)" }
-    private func completeSeason(_ value: Int) -> Bool { let rows = episodes.filter { $0.season == value }; return !rows.isEmpty && rows.allSatisfy { $0.isPlaybackAvailable && watched.contains($0.id) } }
+    private func completeSeason(_ value: Int) -> Bool {
+        let rows = episodes.filter { $0.season == value }
+        return !rows.isEmpty && rows.allSatisfy { $0.isPlaybackAvailable && watched.contains($0.id) }
+    }
+
+    private var countdownTotal: Int {
+        max(3, min(10, Int(nextSeconds)))
+    }
+
+    private var currentSeriesEpisode: EpisodeRecord? {
+        episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable }
+            ?? episodes.first { $0.season > 0 && $0.isPlaybackAvailable }
+            ?? episodes.first { $0.isPlaybackAvailable }
+    }
+
+    private var backgroundURLs: [String] {
+        var urls: [String] = []
+        if let selectedBackdrop { urls.append(selectedBackdrop) }
+        urls.append(content.backdrop)
+        urls.append(content.poster)
+        urls.append(contentsOf: content.metadata.backdrops)
+        urls.append(contentsOf: content.metadata.images)
+        return urls
+    }
+
+    private var genreLine: String {
+        var seen = Set<String>()
+        return content.genres
+            .split(whereSeparator: { $0 == "," || $0 == "|" || $0 == "/" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .joined(separator: " · ")
+    }
+
+    private var galleryImages: [String] {
+        guard content.kind == "movie" else { return [] }
+        var seen = Set<String>()
+        return (content.metadata.backdrops + content.metadata.images)
+            .filter { !$0.isEmpty && $0 != content.backdrop && seen.insert($0).inserted }
+    }
+
+    private var trailerURL: URL? {
+        guard let url = URL(string: content.trailerURL),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
 
     var body: some View {
         ZStack {
-            CinematicBackground(urls: [content.backdrop] + content.metadata.backdrops + content.metadata.images, title: content.title)
-            if content.kind == "tv" { seriesRoom } else { screeningRoom }
-            if loading { VStack(spacing: 16) { ProgressView(); Text("Preparing your screening") }.padding(36).ogtvGlass() }
-            if let pendingNext { upNext(pendingNext) }
+            CinematicBackground(
+                urls: backgroundURLs,
+                title: content.title,
+                style: content.kind == "tv" ? .series : .screening,
+                active: player == nil && trailer == nil && openedMovie == nil && !loading
+            )
+            if content.kind == "tv" {
+                seriesRoom.disabled(pendingNext != nil || (loading && player == nil))
+            } else {
+                screeningRoom.disabled(pendingNext != nil || (loading && player == nil))
+            }
+            if let pendingNext {
+                Color.black.opacity(0.58).ignoresSafeArea()
+                upNext(pendingNext)
+            }
+            if loading, player == nil {
+                CinemaBootView(
+                    title: "Preparing your screening",
+                    subtitle: activeEpisode.map { "\(content.title) · \($0.title)" } ?? content.title
+                )
+                .ignoresSafeArea()
+                .transition(.opacity)
+                .zIndex(5)
+            }
         }
-        .task(id: item.contentKey) { await prepare() }
-        .onExitCommand(perform: close)
-        .onDisappear { seasonFocusTask?.cancel(); if player == nil && trailer == nil { playbackTask?.cancel() } }
-        .fullScreenCover(item: $openedMovie) { movie in DetailExperience(item: movie, close: { openedMovie = nil }).environmentObject(api) }
+        .animation(.easeInOut(duration: 0.35), value: loading && player == nil)
+        .onChange(of: pendingNext?.id) { _, nextID in
+            if nextID != nil {
+                Task { @MainActor in
+                    await Task.yield()
+                    upNextFocused = true
+                }
+            } else {
+                upNextFocused = false
+            }
+        }
+        .task(id: item.contentKey) {
+            selectedBackdrop = nil
+            await prepare()
+        }
+        .onExitCommand {
+            if let next = pendingNext {
+                dismissUpNext(focusOn: next)
+            } else {
+                close()
+            }
+        }
+        .onDisappear {
+            seasonFocusTask?.cancel()
+            if player == nil && trailer == nil {
+                playbackTask?.cancel()
+                playbackLifecycle.end()
+            }
+        }
+        .fullScreenCover(item: $openedMovie) { movie in
+            DetailExperience(item: movie, close: { openedMovie = nil })
+                .environmentObject(api)
+                .environmentObject(watchlist)
+        }
         .fullScreenCover(isPresented: Binding(get: { player != nil }, set: { if !$0 { stop() } }), onDismiss: {
             if let retry = pendingRetry {
                 pendingRetry = nil
                 play(retry.key, episode: retry.episode, resumePosition: retry.position)
+            } else if pendingNext != nil {
+                Task { @MainActor in
+                    await Task.yield()
+                    upNextFocused = true
+                }
             }
         }) {
             if let player {
                 ZStack {
-                SystemPlayer(player: player, contentKey: playbackKey, subtitles: subtitles,
-                    mediaTitle: activeEpisode.map { "\(content.title) — \($0.title)" } ?? content.title,
-                    mediaDescription: activeEpisode?.description ?? content.overview,
-                    mediaArtworkURL: activeEpisode?.thumbnailURL ?? content.poster,
-                    onPlaybackEnded: nextEpisode,
-                    onPlaybackFailure: { message in player.pause(); playbackFailure = message })
-                    .id(ObjectIdentifier(player)).environmentObject(api).ignoresSafeArea()
-                if let playbackFailure {
-                    VStack(spacing: 22) {
-                        Image(systemName: "wifi.exclamationmark").font(.system(size: 40)).foregroundStyle(OGTVTheme.accent)
-                        Text("Let’s reconnect").font(.system(size: 34, weight: .semibold, design: .serif))
-                        Text(playbackFailure).font(.system(size: 21)).multilineTextAlignment(.center).frame(maxWidth: 680)
-                        HStack(spacing: 18) {
-                            Button("Retry playback") { retryPlayback() }.buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
-                            Button("Return to details") { stop() }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                    SystemPlayer(
+                        player: player,
+                        contentKey: playbackKey,
+                        subtitles: subtitles,
+                        mediaTitle: activeEpisode.map { "\(content.title) — \($0.title)" } ?? content.title,
+                        mediaDescription: activeEpisode?.description ?? content.overview,
+                        mediaArtworkURL: activeEpisode?.thumbnailURL ?? content.poster,
+                        onPlaybackEnded: nextEpisode,
+                        onPlaybackFailure: { message in
+                            player.pause()
+                            playbackFailure = message
                         }
-                    }.padding(44).background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 26))
-                }
+                    )
+                    .id(ObjectIdentifier(player))
+                    .environmentObject(api)
+                    .ignoresSafeArea()
+                    if let playbackFailure {
+                        VStack(spacing: 22) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.system(size: 40))
+                                .foregroundStyle(OGTVTheme.accent)
+                            Text("Let’s reconnect")
+                                .font(.system(size: 34, weight: .semibold, design: .serif))
+                            Text(playbackFailure)
+                                .font(.system(size: 21))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 680)
+                            HStack(spacing: 18) {
+                                Button("Retry playback") { retryPlayback() }
+                                    .buttonStyle(OGTVFocusStyle(prominent: true))
+                                    .focusEffectDisabled()
+                                Button("Return to details") { stop() }
+                                    .buttonStyle(OGTVFocusStyle())
+                                    .focusEffectDisabled()
+                            }
+                        }
+                        .padding(44)
+                        .background(Color.black.opacity(0.90), in: RoundedRectangle(cornerRadius: 28))
+                        .ogtvGlass(cornerRadius: 28)
+                    }
                 }
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { pendingNext = nil; pendingRetry = nil; playbackLifecycle.suspend() }
+            if phase == .background {
+                pendingNext = nil
+                pendingRetry = nil
+                playbackLifecycle.suspend()
+            }
         }
-        .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: { if !$0 { trailer?.pause(); trailer = nil; playbackLifecycle.end() } })) {
-            if let trailer { TrailerExperience(player: trailer).ignoresSafeArea() }
+        .fullScreenCover(isPresented: Binding(get: { trailer != nil }, set: {
+            if !$0 {
+                trailer?.pause()
+                trailer = nil
+                playbackLifecycle.end()
+            }
+        })) {
+            if let trailer {
+                TrailerExperience(player: trailer).ignoresSafeArea()
+            }
         }
     }
+
+    // MARK: - Movie room
 
     private var screeningRoom: some View {
         GeometryReader { geometry in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 30) {
-                    Spacer(minLength: max(60, geometry.size.height * 0.32))
+                    Spacer(minLength: max(48, geometry.size.height * 0.27))
                     HStack(alignment: .bottom, spacing: 38) {
                         poster(content.poster, width: 235, height: 350)
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 16) {
                             eyebrow("THE SCREENING ROOM")
-                            Text(content.title).font(.system(size: 62, weight: .semibold, design: .serif)).lineLimit(2)
+                            Text(content.title)
+                                .font(.system(size: 62, weight: .semibold, design: .serif))
+                                .lineLimit(2)
+                                .shadow(color: .black.opacity(0.42), radius: 18, y: 8)
                             facts
-                            Text(content.overview).font(.system(size: 21)).lineLimit(4).foregroundStyle(.white.opacity(0.82))
-                            HStack(spacing: 16) {
-                                Button { play(content.contentKey) } label: { Label(resume.map { ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) } == true ? "Continue film" : "Start screening", systemImage: "play.fill") }
-                                    .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
-                                    .contextMenu {
-                                        Button("Report missing artwork") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "artwork") } }
-                                        Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
-                                    }
-                                if resume != nil { Button("Restart") { play(content.contentKey, restart: true) }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
-                                if let url = URL(string: content.trailerURL), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                                    Button { trailer = AVPlayer(url: url); if let trailer { playbackLifecycle.begin { trailer.pause(); self.trailer = nil; close() }; playbackLifecycle.attach(trailer); trailer.play() } } label: { Label("Trailer", systemImage: "film") }
-                                        .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
-                                }
+                            if !genreLine.isEmpty {
+                                Text(genreLine)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(OGTVTheme.accent.opacity(0.88))
                             }
+                            Text(content.overview)
+                                .font(.system(size: 20))
+                                .lineLimit(4)
+                                .foregroundStyle(.white.opacity(0.82))
+                            movieActions
                             errorLabel
-                        }.frame(maxWidth: 950, alignment: .leading)
+                        }
+                        .frame(maxWidth: 980, alignment: .leading)
                         Spacer(minLength: 0)
                     }
                     if let collection, collection.releasedMembers.count > 1 { timeline(collection) }
+                    if !galleryImages.isEmpty { galleryRail }
                     if !content.metadata.cast.isEmpty { castRail }
-                }.padding(.horizontal, 72).padding(.bottom, 56)
+                    Spacer(minLength: 26)
+                }
+                .padding(.horizontal, 72)
+                .padding(.bottom, 56)
             }
         }
     }
 
+    private var movieActions: some View {
+        let canResume = resume.map {
+            ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds)
+        } == true
+        let saved = watchlist.contains(content)
+        return HStack(spacing: 14) {
+            Button { play(content.contentKey) } label: {
+                Label(canResume ? "Continue film" : "Start screening", systemImage: "play.fill")
+            }
+            .buttonStyle(OGTVFocusStyle(prominent: true))
+            .focusEffectDisabled()
+            .contextMenu {
+                Button("Report missing artwork") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "artwork") } }
+                Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
+            }
+            if resume != nil {
+                Button("Restart") { play(content.contentKey, restart: true) }
+                    .buttonStyle(OGTVFocusStyle())
+                    .focusEffectDisabled()
+            }
+            Button {
+                watchlist.toggle(content)
+            } label: {
+                Label(saved ? "In My List" : "Add to My List", systemImage: saved ? "bookmark.fill" : "bookmark")
+            }
+            .buttonStyle(OGTVFocusStyle())
+            .focusEffectDisabled()
+            if let url = trailerURL {
+                Button { startTrailer(url) } label: {
+                    Label("Trailer", systemImage: "film")
+                }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+            }
+        }
+        .font(.system(size: 18, weight: .semibold))
+    }
+
+    // MARK: - Series room
+
     private var seriesRoom: some View {
-        HStack(alignment: .top, spacing: 42) {
-            VStack(alignment: .leading, spacing: 18) {
+        HStack(alignment: .top, spacing: 40) {
+            VStack(alignment: .leading, spacing: 14) {
                 eyebrow("THE SERIES ROOM")
-                Text(content.title).font(.system(size: 44, weight: .semibold, design: .serif)).lineLimit(2)
+                Text(content.title)
+                    .font(.system(size: 40, weight: .semibold, design: .serif))
+                    .lineLimit(2)
+                    .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
                 facts
-                Text(content.overview).font(.system(size: 18)).lineLimit(3).foregroundStyle(OGTVTheme.textSecondary)
-                poster(content.metadata.seasons.first(where: { $0.season == season })?.poster ?? content.poster, width: 260, height: 390)
-                    .overlay(alignment: .topTrailing) {
-                        if completeSeason(season) {
-                            Image(systemName: "checkmark.circle.fill").font(.system(size: 30))
-                                .foregroundStyle(OGTVTheme.success).padding(14).shadow(radius: 4)
+                if !genreLine.isEmpty {
+                    Text(genreLine)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(OGTVTheme.accent.opacity(0.88))
+                        .lineLimit(1)
+                }
+                Text(content.overview)
+                    .font(.system(size: 16))
+                    .lineLimit(3)
+                    .foregroundStyle(OGTVTheme.textSecondary)
+                HStack(alignment: .top, spacing: 18) {
+                    poster(content.metadata.seasons.first(where: { $0.season == season })?.poster ?? content.poster, width: 202, height: 303)
+                        .overlay(alignment: .topTrailing) {
+                            if completeSeason(season) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(OGTVTheme.success)
+                                    .padding(12)
+                                    .shadow(radius: 4)
+                            }
+                        }
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let episode = currentSeriesEpisode {
+                            Button {
+                                season = episode.season
+                                play(key(episode), episode: episode)
+                            } label: {
+                                Label(seriesActionTitle(episode), systemImage: "play.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(OGTVFocusStyle(prominent: true))
+                            .focusEffectDisabled()
+                        }
+                        Button {
+                            watchlist.toggle(content)
+                        } label: {
+                            Label(
+                                watchlist.contains(content) ? "In My List" : "Add to My List",
+                                systemImage: watchlist.contains(content) ? "bookmark.fill" : "bookmark"
+                            )
+                            .font(.system(size: 17, weight: .semibold))
+                            .lineLimit(1)
+                        }
+                        .buttonStyle(OGTVFocusStyle())
+                        .focusEffectDisabled()
+                        if let url = trailerURL {
+                            Button { startTrailer(url) } label: {
+                                Label("Trailer", systemImage: "film")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(OGTVFocusStyle())
+                            .focusEffectDisabled()
                         }
                     }
-                Text("Season \(season)").font(.system(size: 26, weight: .semibold, design: .serif))
+                    .frame(width: 200, alignment: .leading)
+                }
+                Text("Season \(season)")
+                    .font(.system(size: 24, weight: .semibold, design: .serif))
                 Text("\(visible.filter { watched.contains($0.id) }.count) of \(visible.count) episodes completed")
-                    .font(.system(size: 16)).foregroundStyle(OGTVTheme.textSecondary)
-                Text("Up / Down to browse. Left / Right to jump seasons.")
-                    .font(.system(size: 14)).foregroundStyle(.white.opacity(0.45))
+                    .font(.system(size: 15))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+                errorLabel
                 Spacer(minLength: 0)
-            }.frame(width: 370, alignment: .leading)
-            VStack(alignment: .leading, spacing: 20) {
+            }
+            .frame(width: 422, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 18) {
                 SectionHeading(eyebrow: "EVERY CHAPTER", title: "Episode guide", trailing: "\(episodes.count) EPISODES")
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
@@ -156,18 +400,23 @@ struct DetailExperience: View {
                                     }
                                 } header: {
                                     HStack {
-                                        Text("Season \(value)").font(.system(size: 25, weight: .semibold, design: .serif))
+                                        Text("Season \(value)")
+                                            .font(.system(size: 25, weight: .semibold, design: .serif))
                                         Spacer()
                                         if completeSeason(value) {
                                             Label("Completed", systemImage: "checkmark.circle.fill")
-                                                .font(.system(size: 15)).foregroundStyle(OGTVTheme.success)
+                                                .font(.system(size: 15))
+                                                .foregroundStyle(OGTVTheme.success)
                                         }
-                                    }.padding(.horizontal, 12).padding(.vertical, 16)
-                                        .background(OGTVTheme.background.opacity(0.85))
-                                        .id("season-header-\(value)")
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 16)
+                                    .background(OGTVTheme.background.opacity(0.85))
+                                    .id("season-header-\(value)")
                                 }
                             }
-                        }.padding(8)
+                        }
+                        .padding(8)
                     }
                     .onChange(of: focused) { _, id in
                         guard let id, let ep = episodes.first(where: { $0.id == id }) else { return }
@@ -180,47 +429,126 @@ struct DetailExperience: View {
                         if let target { proxy.scrollTo(target, anchor: .center) }
                     }
                 }
-                errorLabel
             }
-        }.padding(.horizontal, 64).padding(.vertical, 58)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.horizontal, 64)
+        .padding(.vertical, 50)
+    }
+
+    private func seriesActionTitle(_ ep: EpisodeRecord) -> String {
+        let label = "S\(ep.season) E\(ep.episode)"
+        if watched.contains(ep.id) { return "Replay \(label)" }
+        if let progress = ep.progressPercent, progress > 0 { return "Continue \(label)" }
+        return "Start \(label)"
     }
 
     private func episodeRow(_ ep: EpisodeRecord) -> some View {
         let completed = watched.contains(ep.id)
         let locked = !ep.isPlaybackAvailable
         let slim = locked || (completed && !expanded.contains(ep.id))
+        let focusedRow = focused == ep.id
         return VStack(alignment: .leading, spacing: 12) {
             Button {
-                if completed { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { if expanded.contains(ep.id) { expanded.remove(ep.id) } else { expanded.insert(ep.id) } } }
-                else if !locked { play(key(ep), episode: ep) }
+                if completed {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        if expanded.contains(ep.id) { expanded.remove(ep.id) } else { expanded.insert(ep.id) }
+                    }
+                } else if !locked {
+                    play(key(ep), episode: ep)
+                }
             } label: {
                 HStack(spacing: 18) {
                     if !slim { poster(ep.thumbnailURL, width: 205, height: 116) }
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) { Text(String(format: "%02d", ep.episode)).font(.system(size: 17, weight: .black, design: .monospaced)).foregroundStyle(OGTVTheme.accent); Text(ep.title).font(.system(size: slim ? 19 : 23, weight: .semibold)).lineLimit(1) }
-                        if !slim { Text(ep.description).font(.system(size: 17)).lineLimit(3).foregroundStyle(OGTVTheme.textSecondary); if let date = ep.airDate { Text(releaseDate(date)).font(.system(size: 14)).foregroundStyle(.white.opacity(0.48)) } }
+                        HStack(spacing: 10) {
+                            Text(String(format: "%02d", ep.episode))
+                                .font(.system(size: 17, weight: .black, design: .monospaced))
+                                .foregroundStyle(OGTVTheme.accent)
+                            Text(ep.title)
+                                .font(.system(size: slim ? 19 : 23, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        if !slim {
+                            Text(ep.description)
+                                .font(.system(size: 17))
+                                .lineLimit(3)
+                                .foregroundStyle(OGTVTheme.textSecondary)
+                            if let progress = ep.progressPercent, progress > 0, progress < 90, !completed, !locked {
+                                CinemaProgressBar(value: progress / 100, height: 4, tint: OGTVTheme.accent)
+                                    .frame(maxWidth: 340)
+                            }
+                            if let date = ep.airDate {
+                                Text(releaseDate(date))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.white.opacity(0.48))
+                            }
+                        }
                     }
                     Spacer(minLength: 12)
-                    if locked { Label(ep.airDate.map(releaseDate) ?? "Coming soon", systemImage: "lock.fill").font(.system(size: 15)).foregroundStyle(.white.opacity(0.58)) }
-                    else if completed { Label("Completed", systemImage: "checkmark.circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(OGTVTheme.success); Image(systemName: expanded.contains(ep.id) ? "chevron.up" : "chevron.down").font(.system(size: 13)) }
-                    else { Image(systemName: "play.fill").font(.system(size: 23)).foregroundStyle(OGTVTheme.accent) }
-                }.padding(slim ? 18 : 20).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 20))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(focused == ep.id ? OGTVTheme.accent : .white.opacity(0.1), lineWidth: focused == ep.id ? 2 : 1))
-            }.buttonStyle(OGTVRowButtonStyle()).focusEffectDisabled().focused($focused, equals: ep.id)
-                .contextMenu {
-                    if !locked {
-                        Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } }
-                        Button(completeSeason(ep.season) ? "Mark season unwatched" : "Mark season watched") {
-                            let state = !completeSeason(ep.season)
-                            Task { for row in episodes.filter({ $0.season == ep.season && $0.isPlaybackAvailable }) { await mark(row, state) } }
+                    if locked {
+                        Label(ep.airDate.map(releaseDate) ?? "Coming soon", systemImage: "lock.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white.opacity(0.58))
+                    } else if completed {
+                        Label("Completed", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(OGTVTheme.success)
+                        Image(systemName: expanded.contains(ep.id) ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 13))
+                    } else {
+                        HStack(spacing: 10) {
+                            if let progress = ep.progressPercent, progress > 0 {
+                                Text("\(Int(progress))%")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(OGTVTheme.accent)
+                            }
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 23))
+                                .foregroundStyle(OGTVTheme.accent)
                         }
-                        Button("Report playback problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "playback") } }
-                        Button("Report subtitle problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "subtitle") } }
                     }
-                    Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
                 }
-            if completed && !slim { Button { play(key(ep), episode: ep, restart: true) } label: { Label("Restart episode", systemImage: "arrow.counterclockwise") }.buttonStyle(OGTVFocusStyle()).focusEffectDisabled() }
+                .padding(slim ? 18 : 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    focusedRow ? Color.white.opacity(0.10) : Color.black.opacity(0.24),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(
+                            focusedRow ? OGTVTheme.accent : Color.white.opacity(0.10),
+                            lineWidth: focusedRow ? 2.5 : 1
+                        )
+                }
+            }
+            .buttonStyle(OGTVRowButtonStyle())
+            .focusEffectDisabled()
+            .focused($focused, equals: ep.id)
+            .contextMenu {
+                if !locked {
+                    Button(completed ? "Mark unwatched" : "Mark watched") { Task { await mark(ep, !completed) } }
+                    Button(completeSeason(ep.season) ? "Mark season unwatched" : "Mark season watched") {
+                        let state = !completeSeason(ep.season)
+                        Task {
+                            for row in episodes.filter({ $0.season == ep.season && $0.isPlaybackAvailable }) {
+                                await mark(row, state)
+                            }
+                        }
+                    }
+                    Button("Report playback problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "playback") } }
+                    Button("Report subtitle problem") { Task { await api.reportMaintenanceIssue(key(ep), issue: "subtitle") } }
+                }
+                Button("Report incorrect metadata") { Task { await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") } }
+            }
+            if completed && !slim {
+                Button { play(key(ep), episode: ep, restart: true) } label: {
+                    Label("Restart episode", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(OGTVFocusStyle())
+                .focusEffectDisabled()
+            }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: watched.contains(ep.id))
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: expanded.contains(ep.id))
@@ -242,61 +570,198 @@ struct DetailExperience: View {
         withAnimation(.easeInOut(duration: 0.2)) { season = nextSeason }
         // Wait for the new lazy rows to be mounted before restoring focus.
         seasonFocusTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
             guard !Task.isCancelled else { return }
             focused = target?.id
             seasonTargetEpisode = nil
         }
     }
 
+    // MARK: - Detail sections
+
     private func timeline(_ collection: MovieCollectionResponse) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             SectionHeading(eyebrow: "CONNECTED STORIES", title: collection.collection?.name ?? "Collection")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 26) { ForEach(collection.releasedMembers.sorted { $0.releaseDate < $1.releaseDate }) { member in
-                    Button { if let key = member.contentKey { Task { openedMovie = try? await api.loadTitle(key, refresh: true) } } else { error = "This film is not available in your library yet." } } label: {
-                        VStack(alignment: .leading, spacing: 10) { poster(member.poster, width: 155, height: 230); Text(member.title).font(.system(size: 16, weight: .semibold)).lineLimit(1); Text(releaseDate(member.releaseDate)).font(.system(size: 13)).foregroundStyle(OGTVTheme.textSecondary) }.frame(width: 155)
-                    }.buttonStyle(PosterFocusStyle()).focusEffectDisabled()
-                } }.padding(.vertical, 16)
+                HStack(spacing: 26) {
+                    ForEach(collection.releasedMembers.sorted { $0.releaseDate < $1.releaseDate }) { member in
+                        Button {
+                            if let key = member.contentKey {
+                                Task { openedMovie = try? await api.loadTitle(key, refresh: true) }
+                            } else {
+                                error = "This film is not available in your library yet."
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                poster(member.poster, width: 155, height: 230)
+                                Text(member.title)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .lineLimit(1)
+                                Text(releaseDate(member.releaseDate))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(OGTVTheme.textSecondary)
+                            }
+                            .frame(width: 155, alignment: .leading)
+                        }
+                        .buttonStyle(PosterFocusStyle(cornerRadius: 16))
+                        .focusEffectDisabled()
+                    }
+                }
+                .padding(.vertical, 16)
             }
         }
     }
-    private func poster(_ url: String, width: CGFloat, height: CGFloat) -> some View { OGTVArtwork(url: url, title: content.title).frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: 20)).shadow(color: .black.opacity(0.5), radius: 15, y: 8) }
+
+    private var galleryRail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SectionHeading(
+                eyebrow: "LOOK CLOSER",
+                title: "Gallery",
+                trailing: "\(min(galleryImages.count, 12)) STILLS"
+            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 20) {
+                    ForEach(Array(galleryImages.prefix(12)), id: \.self) { url in
+                        let isSelected = selectedBackdrop == url
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.6)) {
+                                selectedBackdrop = isSelected ? nil : url
+                            }
+                        } label: {
+                            OGTVArtwork(url: url, title: content.title)
+                                .frame(width: 300, height: 169)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(
+                                            isSelected ? OGTVTheme.accent : Color.white.opacity(0.10),
+                                            lineWidth: isSelected ? 2.5 : 1
+                                        )
+                                }
+                                .overlay(alignment: .topTrailing) {
+                                    if isSelected {
+                                        Text("ON SCREEN")
+                                            .font(.system(size: 11, weight: .black))
+                                            .tracking(1.4)
+                                            .foregroundStyle(Color.black.opacity(0.85))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(OGTVTheme.accent, in: Capsule())
+                                            .padding(10)
+                                    }
+                                }
+                        }
+                        .buttonStyle(PosterFocusStyle(cornerRadius: 16))
+                        .focusEffectDisabled()
+                    }
+                }
+                .padding(.vertical, 16)
+            }
+        }
+    }
+
+    private func poster(_ url: String, width: CGFloat, height: CGFloat) -> some View {
+        OGTVArtwork(url: url, title: content.title)
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.5), radius: 15, y: 8)
+    }
+
     private var castRail: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             SectionHeading(eyebrow: "BEHIND THE STORY", title: "Cast")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 24) {
                     ForEach(content.metadata.cast.prefix(16)) { person in
                         VStack(alignment: .leading, spacing: 8) {
-                            OGTVArtwork(url: person.imageURL, title: person.name).frame(width: 110, height: 145).clipShape(RoundedRectangle(cornerRadius: 14))
-                            Text(person.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            Text(person.character).font(.system(size: 13)).lineLimit(1).foregroundStyle(OGTVTheme.textSecondary)
-                        }.frame(width: 150, alignment: .leading)
+                            OGTVArtwork(url: person.imageURL, title: person.name)
+                                .frame(width: 118, height: 154)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                }
+                            Text(person.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .lineLimit(1)
+                            Text(person.character)
+                                .font(.system(size: 13))
+                                .lineLimit(1)
+                                .foregroundStyle(OGTVTheme.textSecondary)
+                        }
+                        .frame(width: 152, alignment: .leading)
                     }
                 }
+                .padding(.vertical, 8)
             }
         }
     }
-    private func eyebrow(_ text: String) -> some View { Text(text).font(.system(size: 13, weight: .black)).tracking(3).foregroundStyle(OGTVTheme.accent) }
-    private var facts: some View { HStack(spacing: 10) { if let year = content.year { MetadataPill(text: String(year)) }; if let rating = content.rating { MetadataPill(text: String(format: "★ %.1f", rating), tint: .yellow) }; if !content.runtime.isEmpty { MetadataPill(text: content.runtime) } } }
-    @ViewBuilder private var errorLabel: some View { if let error { Text(error).font(.system(size: 17)).foregroundStyle(OGTVTheme.warning) } }
-    private func releaseDate(_ raw: String) -> String { let parser = DateFormatter(); parser.dateFormat = "yyyy-MM-dd"; parser.locale = Locale(identifier: "en_US_POSIX"); guard let date = parser.date(from: String(raw.prefix(10))) else { return raw }; return date.formatted(.dateTime.month(.wide).day().year()) }
+
+    private func eyebrow(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .black))
+            .tracking(3)
+            .foregroundStyle(OGTVTheme.accent)
+    }
+
+    private var facts: some View {
+        HStack(spacing: 10) {
+            if let year = content.year { MetadataPill(text: String(year)) }
+            if let rating = content.rating {
+                MetadataPill(text: String(format: "%.1f", rating), tint: OGTVTheme.gold, systemImage: "star.fill")
+            }
+            if !content.runtime.isEmpty { MetadataPill(text: content.runtime) }
+            if content.kind == "tv", !episodes.isEmpty { MetadataPill(text: "\(episodes.count) episodes") }
+        }
+    }
+
+    @ViewBuilder
+    private var errorLabel: some View {
+        if let error {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(OGTVTheme.warning)
+        }
+    }
+
+    private func releaseDate(_ raw: String) -> String {
+        let parser = DateFormatter()
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        guard let date = parser.date(from: String(raw.prefix(10))) else { return raw }
+        return date.formatted(.dateTime.month(.wide).day().year())
+    }
+
+    // MARK: - Playback
 
     private func prepare() async {
         do {
-            detail = try await api.loadTitle(item.parentContentKey ?? item.contentKey, refresh: true)
+            let loaded = try await api.loadTitle(item.parentContentKey ?? item.contentKey, refresh: true)
+            try Task.checkCancellation()
+            detail = loaded
             if content.kind == "tv" {
-                watched = Set(episodes.filter { $0.watched || ($0.progressPercent ?? 0) >= 90 }.map(\.id))
+                var nextWatched = Set(episodes.filter { $0.watched || ($0.progressPercent ?? 0) >= 90 }.map(\.id))
                 if let history = try? await api.loadWatchHistory(for: content.contentKey) {
+                    try Task.checkCancellation()
                     for entry in history where entry.completed || (entry.durationSeconds > 0 && entry.positionSeconds / entry.durationSeconds >= 0.9) {
                         let parts = entry.episodeKey?.split(separator: ":") ?? []
                         if parts.count >= 2,
                            let s = Int(parts[parts.count - 2].replacingOccurrences(of: "s", with: "")),
                            let e = Int(parts[parts.count - 1].replacingOccurrences(of: "e", with: "")),
-                           let ep = episodes.first(where: { $0.season == s && $0.episode == e }) { watched.insert(ep.id) }
+                           let ep = episodes.first(where: { $0.season == s && $0.episode == e }) {
+                            nextWatched.insert(ep.id)
+                        }
                     }
                 }
+                watched = nextWatched
                 var target: EpisodeRecord?
                 if autoplay, let entry = resumeEntry,
                    let current = episodes.firstIndex(where: {
@@ -308,17 +773,31 @@ struct DetailExperience: View {
                 }
                 if target?.isPlaybackAvailable == false { target = nil }
                 target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
-                season = target?.season ?? 1; focused = target?.id
-                if autoplay, let target, target.isPlaybackAvailable { play(key(target), episode: target) }
+                season = target?.season ?? 1
+                focused = target?.id
+                try Task.checkCancellation()
+                if autoplay, let target, target.isPlaybackAvailable {
+                    play(key(target), episode: target)
+                }
             } else {
-                resume = try? await api.loadWatchProgress(content.contentKey)
-                collection = try? await api.loadMovieCollection(content.contentKey)
+                let loadedResume = try? await api.loadWatchProgress(content.contentKey)
+                let loadedCollection = try? await api.loadMovieCollection(content.contentKey)
+                try Task.checkCancellation()
+                resume = loadedResume
+                collection = loadedCollection
                 if autoplay { play(content.contentKey) }
             }
-        } catch { self.error = error.localizedDescription }
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
+
     private func play(_ key: String, episode: EpisodeRecord? = nil, restart: Bool = false, resumePosition: Double? = nil) {
-        guard !loading else { return }; loading = true; error = nil; playbackFailure = nil
+        guard !loading else { return }
+        loading = true
+        error = nil
+        playbackFailure = nil
         playbackLifecycle.begin { stop(); close() }
         playbackTask = Task {
             defer { loading = false }
@@ -329,77 +808,187 @@ struct DetailExperience: View {
                 let progress = try? await saved
                 try Task.checkCancellation()
                 let newPlayer = try makePlaybackPlayer(response: resolved)
-                let seekPosition = resumePosition ?? progress.flatMap { ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) ? $0.positionSeconds : nil }
-                if !restart, let seekPosition, seekPosition.isFinite, seekPosition > 0 { await newPlayer.seek(to: CMTime(seconds: seekPosition, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
+                let seekPosition = resumePosition ?? progress.flatMap {
+                    ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) ? $0.positionSeconds : nil
+                }
+                if !restart, let seekPosition, seekPosition.isFinite, seekPosition > 0 {
+                    await newPlayer.seek(
+                        to: CMTime(seconds: seekPosition, preferredTimescale: 600),
+                        toleranceBefore: .zero,
+                        toleranceAfter: .zero
+                    )
+                }
                 try Task.checkCancellation()
-                playbackKey = key; activeEpisode = episode; subtitles = resolved.subtitles; player = newPlayer
+                playbackKey = key
+                activeEpisode = episode
+                subtitles = resolved.subtitles
+                player = newPlayer
                 playbackLifecycle.attach(newPlayer)
                 newPlayer.play()
-            } catch is CancellationError { }
-            catch { playbackLifecycle.end(); self.error = error.localizedDescription }
+            } catch is CancellationError {
+            } catch {
+                playbackLifecycle.end()
+                self.error = error.localizedDescription
+            }
         }
     }
+
     private func stop() {
         playbackFailure = nil
         playbackTask?.cancel()
         playbackTask = nil
         playbackLifecycle.end()
         guard let current = player else { return }
-        let position = current.currentTime().seconds; let duration = reliablePlaybackDuration(for: current)
-        if let activeEpisode, duration > 0, position / duration >= 0.9 { watched.insert(activeEpisode.id) }
+        let position = current.currentTime().seconds
+        let duration = reliablePlaybackDuration(for: current)
+        if let activeEpisode, duration > 0, position / duration >= 0.9 {
+            watched.insert(activeEpisode.id)
+        }
         let savedKey = playbackKey
         Task { await api.saveWatchProgress(savedKey, position: position, duration: duration) }
         destroyPlaybackPlayer(&player)
     }
+
     private func retryPlayback() {
         guard let current = player else { return }
         let position = current.currentTime().seconds
         pendingRetry = (playbackKey, activeEpisode, position)
         stop()
     }
+
     private func nextEpisode() {
-        guard let activeEpisode, let index = episodes.firstIndex(where: { $0.id == activeEpisode.id }) else { stop(); return }
+        guard let activeEpisode, let index = episodes.firstIndex(where: { $0.id == activeEpisode.id }) else {
+            stop()
+            return
+        }
         watched.insert(activeEpisode.id)
         let next = episodes.dropFirst(index + 1).first(where: \.isPlaybackAvailable)
-        stop(); pendingNext = next
+        stop()
+        nextCountdown = countdownTotal
+        pendingNext = next
     }
+
     private func upNext(_ episode: EpisodeRecord) -> some View {
-        HStack(spacing: 28) {
-            poster(episode.thumbnailURL, width: 300, height: 170)
-            VStack(alignment: .leading, spacing: 14) {
-                eyebrow("NEXT CHAPTER · \(nextCountdown)")
-                Text(episode.title).font(.system(size: 30, weight: .semibold, design: .serif))
-                Text("Season \(episode.season), Episode \(episode.episode)").foregroundStyle(OGTVTheme.textSecondary)
+        let total = max(1, countdownTotal)
+        let elapsed = autoplayNext ? Double(total - nextCountdown) / Double(total) : 0
+        return HStack(spacing: 28) {
+            poster(episode.thumbnailURL, width: 320, height: 180)
+            VStack(alignment: .leading, spacing: 13) {
+                eyebrow(autoplayNext ? "NEXT CHAPTER · \(nextCountdown)" : "NEXT CHAPTER READY")
+                Text(episode.title)
+                    .font(.system(size: 32, weight: .semibold, design: .serif))
+                    .lineLimit(2)
+                Text("Season \(episode.season), Episode \(episode.episode)")
+                    .font(.system(size: 17))
+                    .foregroundStyle(OGTVTheme.textSecondary)
+                if autoplayNext {
+                    CinemaProgressBar(value: elapsed, height: 5, tint: OGTVTheme.accent)
+                        .frame(width: 380)
+                    Text("Starting automatically in \(nextCountdown) \(nextCountdown == 1 ? "second" : "seconds")")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                } else {
+                    Text("Automatic next episode is off. Start it when you are ready.")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                }
                 HStack(spacing: 14) {
-                    Button("Play now") { pendingNext = nil; season = episode.season; play(key(episode), episode: episode) }
-                        .buttonStyle(OGTVFocusStyle(prominent: true)).focusEffectDisabled()
-                    Button("Stay here") { pendingNext = nil }
-                        .buttonStyle(OGTVFocusStyle()).focusEffectDisabled()
+                    Button("Play now") {
+                        pendingNext = nil
+                        season = episode.season
+                        play(key(episode), episode: episode)
+                    }
+                    .buttonStyle(OGTVFocusStyle(prominent: true))
+                    .focusEffectDisabled()
+                    .focused($upNextFocused)
+                    Button("Stay here") { dismissUpNext(focusOn: episode) }
+                        .buttonStyle(OGTVFocusStyle())
+                        .focusEffectDisabled()
                 }
             }
+            Spacer(minLength: 0)
         }
-        .padding(32).ogtvGlass().shadow(radius: 30)
+        .padding(32)
+        .frame(maxWidth: 1180)
+        .ogtvGlass(cornerRadius: 30)
+        .shadow(color: .black.opacity(0.5), radius: 34, y: 14)
+        .focusSection()
+        .padding(.horizontal, 60)
         .task(id: episode.id) {
-            nextCountdown = 5
+            nextCountdown = countdownTotal
+            guard autoplayNext else { return }
             while nextCountdown > 0 {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
                 guard pendingNext?.id == episode.id, !Task.isCancelled else { return }
                 nextCountdown -= 1
             }
-            pendingNext = nil; season = episode.season; play(key(episode), episode: episode)
+            guard pendingNext?.id == episode.id else { return }
+            pendingNext = nil
+            season = episode.season
+            play(key(episode), episode: episode)
         }
     }
+
+    private func dismissUpNext(focusOn episode: EpisodeRecord) {
+        pendingNext = nil
+        season = episode.season
+        seasonFocusTask?.cancel()
+        seasonTargetEpisode = episode.id
+        seasonFocusTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+            } catch {
+                return
+            }
+            guard pendingNext == nil, !Task.isCancelled else { return }
+            focused = episode.id
+            seasonTargetEpisode = nil
+        }
+    }
+
     private func mark(_ ep: EpisodeRecord, _ value: Bool) async {
-        do { try await api.setWatched(key(ep), watched: value); withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { if value { watched.insert(ep.id); expanded.remove(ep.id) } else { watched.remove(ep.id) } } }
-        catch { self.error = error.localizedDescription }
+        do {
+            try await api.setWatched(key(ep), watched: value)
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                if value {
+                    watched.insert(ep.id)
+                    expanded.remove(ep.id)
+                } else {
+                    watched.remove(ep.id)
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func startTrailer(_ url: URL) {
+        let newPlayer = AVPlayer(url: url)
+        trailer = newPlayer
+        playbackLifecycle.begin {
+            newPlayer.pause()
+            self.trailer = nil
+            close()
+        }
+        playbackLifecycle.attach(newPlayer)
+        newPlayer.play()
     }
 }
 
 private struct TrailerExperience: UIViewControllerRepresentable {
     let player: AVPlayer
     func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController(); controller.player = player; return controller
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        return controller
     }
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) { }
-    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) { controller.player?.pause() }
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) {
+        controller.player?.pause()
+    }
 }

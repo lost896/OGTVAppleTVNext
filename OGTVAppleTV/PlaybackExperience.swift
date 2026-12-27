@@ -59,6 +59,7 @@ func makePlaybackPlayer(response: PlaybackResponse) throws -> AVPlayer {
     let player = AVPlayer(playerItem: item)
     player.appliesMediaSelectionCriteriaAutomatically = false
     player.automaticallyWaitsToMinimizeStalling = true
+    player.preventsDisplaySleepDuringVideoPlayback = true
     return player
 }
 
@@ -249,7 +250,9 @@ struct SystemPlayer: UIViewControllerRepresentable {
             label.translatesAutoresizingMaskIntoConstraints = false
             label.numberOfLines = 0
             label.textAlignment = .center
-            label.font = .systemFont(ofSize: 38, weight: .semibold)
+            let storedScale = UserDefaults.standard.object(forKey: "ogtv.subtitle.scale") as? Double ?? 1.0
+            let fontSize = CGFloat(38 * min(max(storedScale, 0.85), 1.6))
+            label.font = .systemFont(ofSize: fontSize, weight: .semibold)
             label.textColor = .white
             label.backgroundColor = .clear
             label.shadowColor = UIColor.black.withAlphaComponent(0.95)
@@ -463,8 +466,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
                 subtitleLabel?.isHidden = true
                 return
             }
-            subtitleLabel?.text = text
-            subtitleLabel?.isHidden = false
+            if subtitleLabel?.text != text { subtitleLabel?.text = text }
+            if subtitleLabel?.isHidden != false { subtitleLabel?.isHidden = false }
         }
 
         private func setSubtitlesEnabled(_ enabled: Bool) {

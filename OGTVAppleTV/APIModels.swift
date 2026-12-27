@@ -719,6 +719,68 @@ struct SeasonRecord: Decodable, Hashable {
     }
 }
 
+/// Lightweight, device-local snapshot used by My List. It keeps the poster,
+/// colour and playback entry point without repeating the full metadata payload.
+struct SavedTitle: Codable, Hashable, Identifiable, Sendable {
+    let contentKey: String
+    let kind: String
+    let title: String
+    let year: Int?
+    let rating: Double?
+    let genres: String
+    let overview: String
+    let runtime: String
+    let poster: String
+    let backdrop: String
+    let trailerURL: String
+
+    var id: String { contentKey }
+
+    init(item: MediaItem) {
+        contentKey = item.contentKey
+        kind = item.kind
+        title = item.title
+        year = item.year
+        rating = item.rating
+        genres = item.genres
+        overview = item.overview
+        runtime = item.runtime
+        poster = item.poster
+        backdrop = item.backdrop
+        trailerURL = item.trailerURL
+    }
+}
+
+extension MediaItem {
+    init(saved: SavedTitle) {
+        contentKey = saved.contentKey
+        kind = saved.kind
+        title = saved.title
+        year = saved.year
+        rating = saved.rating
+        genres = saved.genres
+        overview = saved.overview
+        runtime = saved.runtime
+        position = 0
+        poster = saved.poster
+        backdrop = saved.backdrop
+        season = 0
+        episode = 0
+        parentContentKey = nil
+        lastEpisodeKey = nil
+        lastSeason = nil
+        lastEpisode = nil
+        positionSeconds = 0
+        durationSeconds = 0
+        historyCompleted = false
+        isCurrent = true
+        playable = true
+        providerSearchQuery = saved.title
+        metadata = TitleMetadata()
+        trailerURL = saved.trailerURL
+    }
+}
+
 struct EpisodeRecord: Decodable, Identifiable, Hashable {
     let episodeKey: String?
     let season: Int
