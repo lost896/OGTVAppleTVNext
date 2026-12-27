@@ -97,6 +97,7 @@ struct DetailExperience: View {
                 rotationSeconds: 14
             )
             if content.kind == "tv" {
+                Color.black.opacity(0.22).ignoresSafeArea().allowsHitTesting(false)
                 seriesRoom.disabled(pendingNext != nil || (loading && player == nil))
             } else {
                 screeningRoom.disabled(pendingNext != nil || (loading && player == nil))
@@ -319,158 +320,132 @@ struct DetailExperience: View {
     // MARK: - Series room
 
     private var seriesRoom: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 28) {
+                    seriesHeader.id("series-top")
+                    if showingSeasonEpisodes {
+                        HStack(spacing: 20) {
+                            Button { returnToSeasonPosters() } label: {
+                                Label("All seasons", systemImage: "chevron.left")
+                                    .font(.system(size: 20, weight: .semibold))
+                            }
+                            .buttonStyle(OGTVFocusStyle())
+                            .focusEffectDisabled()
+                            SectionHeading(
+                                eyebrow: "EPISODE GUIDE",
+                                title: season == 0 ? "Specials" : "Season \(season)",
+                                trailing: "\(visible.filter { watched.contains($0.id) }.count) OF \(visible.count) WATCHED"
+                            )
+                        }
+                        .id("season-episodes")
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(visible) { ep in
+                                episodeRow(ep).id(ep.id)
+                            }
+                        }
+                        .padding(12)
+                    } else {
+                        SectionHeading(
+                            eyebrow: "EVERY CHAPTER", title: "Seasons",
+                            trailing: "\(seasons.count) SEASONS · \(episodes.count) EPISODES"
+                        )
+                        seasonGrid
+                            .padding(.vertical, 12)
+                        if seasons.isEmpty {
+                            Text("No episodes are available yet.")
+                                .foregroundStyle(OGTVTheme.textSecondary)
+                        }
+                        if !content.metadata.cast.isEmpty { castRail }
+                    }
+                    Spacer(minLength: 120)
+                }
+                .padding(.horizontal, 72)
+                .padding(.top, 50)
+            }
+            .onChange(of: showingSeasonEpisodes) { _, showing in
+                if showing { proxy.scrollTo("season-episodes", anchor: .top) }
+            }
+            .onChange(of: focused) { _, id in
+                guard let id else { return }
+                if id == "series-primary" {
+                    proxy.scrollTo("series-top", anchor: .top)
+                } else if id.hasPrefix("season-poster-") || visible.contains(where: { $0.id == id }) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: seasonTargetEpisode) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .center) }
+            }
+        }
+    }
+
+    private var seriesHeader: some View {
         HStack(alignment: .top, spacing: 40) {
-            VStack(alignment: .leading, spacing: 14) {
+            // Series art here, not a duplicate of the selected season poster.
+            poster(content.poster, width: 235, height: 352)
+            VStack(alignment: .leading, spacing: 16) {
                 eyebrow("THE SERIES ROOM")
                 Text(content.title)
-                    .font(.system(size: 40, weight: .semibold, design: .serif))
+                    .font(.system(size: 56, weight: .semibold, design: .serif))
                     .lineLimit(2)
-                    .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 5)
                 facts
                 if !genreLine.isEmpty {
                     Text(genreLine)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(OGTVTheme.accent.opacity(0.88))
-                        .lineLimit(1)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(OGTVTheme.accent)
+                        .lineLimit(2)
                 }
                 Text(content.overview)
-                    .font(.system(size: 16))
-                    .lineLimit(3)
-                    .foregroundStyle(OGTVTheme.textSecondary)
-                HStack(alignment: .top, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        poster(seasonPoster(season), width: 202, height: 303)
-                        .overlay(alignment: .topTrailing) {
-                            if completeSeason(season) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 26))
-                                    .foregroundStyle(OGTVTheme.success)
-                                    .padding(12)
-                                    .shadow(radius: 4)
-                            }
+                    .font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.90))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 1100, alignment: .leading)
+                HStack(spacing: 16) {
+                    if let episode = currentSeriesEpisode {
+                        Button {
+                            season = episode.season
+                            play(key(episode), episode: episode)
+                        } label: {
+                            Label(seriesActionTitle(episode), systemImage: "play.fill")
                         }
-                        if episodes.filter(\.isPlaybackAvailable).count >= 10 {
-                            Button {
-                                if let episode = episodes.filter(\.isPlaybackAvailable).randomElement() {
-                                    season = episode.season
-                                    play(key(episode), episode: episode)
-                                }
-                            } label: {
-                                Label("Random episode", systemImage: "shuffle")
-                                    .font(.system(size: 17, weight: .semibold))
-                            }
-                            .buttonStyle(OGTVFocusStyle())
-                            .focusEffectDisabled()
-                        }
+                        .buttonStyle(OGTVFocusStyle(prominent: true))
+                        .focusEffectDisabled()
+                        .focused($focused, equals: "series-primary")
                     }
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let episode = currentSeriesEpisode {
-                            Button {
+                    Button { watchlist.toggle(content) } label: {
+                        Label(watchlist.contains(content) ? "In My List" : "Add to My List",
+                              systemImage: watchlist.contains(content) ? "bookmark.fill" : "bookmark")
+                    }
+                    .buttonStyle(OGTVFocusStyle())
+                    .focusEffectDisabled()
+                    if episodes.filter(\.isPlaybackAvailable).count >= 10 {
+                        Button {
+                            if let episode = episodes.filter(\.isPlaybackAvailable).randomElement() {
                                 season = episode.season
                                 play(key(episode), episode: episode)
-                            } label: {
-                                Label(seriesActionTitle(episode), systemImage: "play.fill")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .lineLimit(1)
                             }
-                            .buttonStyle(OGTVFocusStyle(prominent: true))
-                            .focusEffectDisabled()
-                        }
-                        Button {
-                            watchlist.toggle(content)
-                        } label: {
-                            Label(
-                                watchlist.contains(content) ? "In My List" : "Add to My List",
-                                systemImage: watchlist.contains(content) ? "bookmark.fill" : "bookmark"
-                            )
-                            .font(.system(size: 17, weight: .semibold))
-                            .lineLimit(1)
-                        }
+                        } label: { Label("Random episode", systemImage: "shuffle") }
                         .buttonStyle(OGTVFocusStyle())
                         .focusEffectDisabled()
-                        if let url = trailerURL {
-                            Button { startTrailer(url) } label: {
-                                Label("Trailer", systemImage: "film")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(OGTVFocusStyle())
-                            .focusEffectDisabled()
-                        }
                     }
-                    .frame(width: 200, alignment: .leading)
+                    if let url = trailerURL {
+                        Button { startTrailer(url) } label: { Label("Trailer", systemImage: "film") }
+                        .buttonStyle(OGTVFocusStyle())
+                        .focusEffectDisabled()
+                    }
                 }
+                .font(.system(size: 20, weight: .semibold))
                 reportControls
-                Text("Season \(season)")
-                    .font(.system(size: 24, weight: .semibold, design: .serif))
-                Text("\(visible.filter { watched.contains($0.id) }.count) of \(visible.count) episodes completed")
-                    .font(.system(size: 15))
-                    .foregroundStyle(OGTVTheme.textSecondary)
                 errorLabel
-                Spacer(minLength: 0)
             }
-            .frame(width: 422, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 18) {
-                if showingSeasonEpisodes {
-                    HStack(spacing: 18) {
-                        Button { returnToSeasonPosters() } label: {
-                            Label("All seasons", systemImage: "chevron.left")
-                        }
-                        .buttonStyle(OGTVFocusStyle())
-                        .focusEffectDisabled()
-                        SectionHeading(eyebrow: "EPISODE GUIDE", title: season == 0 ? "Specials" : "Season \(season)", trailing: "\(visible.count) EPISODES")
-                    }
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 14) {
-                                ForEach(visible) { ep in
-                                    episodeRow(ep).id(ep.id)
-                                }
-                            }
-                            .padding(12)
-                        }
-                        .onChange(of: focused) { _, id in
-                            guard let id, visible.contains(where: { $0.id == id }) else { return }
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                                proxy.scrollTo(id, anchor: .center)
-                            }
-                        }
-                        .onChange(of: seasonTargetEpisode) { _, target in
-                            if let target { proxy.scrollTo(target, anchor: .center) }
-                        }
-                        .onAppear {
-                            if let target = seasonTargetEpisode { proxy.scrollTo(target, anchor: .top) }
-                        }
-                    }
-                } else {
-                    SectionHeading(eyebrow: "EVERY CHAPTER", title: "Seasons", trailing: "\(seasons.count) SEASONS · \(episodes.count) EPISODES")
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 32) {
-                                seasonGrid
-                                if !content.metadata.cast.isEmpty { castRail }
-                                if seasons.isEmpty {
-                                    Text("No episodes are available yet.").foregroundStyle(OGTVTheme.textSecondary)
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .onChange(of: focused) { _, id in
-                            if let id, id.hasPrefix("season-poster-") {
-                                proxy.scrollTo(id, anchor: .center)
-                            }
-                        }
-                        .onAppear {
-                            proxy.scrollTo("season-poster-\(season)", anchor: .center)
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 64)
-        .padding(.vertical, 50)
+        .padding(28)
+        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 28))
     }
 
     private func seasonPoster(_ value: Int) -> String {
@@ -966,7 +941,9 @@ struct DetailExperience: View {
                 if target?.isPlaybackAvailable == false { target = nil }
                 target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
                 season = target?.season ?? 1
-                if !showingSeasonEpisodes { focused = "season-poster-\(season)" }
+                if !showingSeasonEpisodes {
+                    focused = currentSeriesEpisode == nil ? "season-poster-\(season)" : "series-primary"
+                }
                 try Task.checkCancellation()
                 if autoplay, let target, target.isPlaybackAvailable {
                     play(key(target), episode: target)

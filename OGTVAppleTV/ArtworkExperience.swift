@@ -198,37 +198,45 @@ struct CinematicBackground: View {
     }
 
     var body: some View {
-        ZStack {
-            OGTVTheme.background
-            if !usable.isEmpty {
-                OGTVArtwork(url: currentURL, title: title)
-                    .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.015))
-                    .offset(
-                        x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20),
-                        y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10)
-                    )
-                    .animation(.easeInOut(duration: effectiveInterval), value: drift)
+        GeometryReader { viewport in
+            // Image aspect ratios must never affect the size proposed to
+            // the foreground. Render every slide into this same viewport.
+            ZStack {
+                OGTVTheme.background
+                if !usable.isEmpty {
+                    OGTVArtwork(url: currentURL, title: title)
+                        .frame(width: viewport.size.width, height: viewport.size.height)
+                        .clipped()
+                        .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.04))
+                        .offset(
+                            x: reduceMotion || !motionEnabled ? 0 : (drift ? -20 : 20),
+                            y: reduceMotion || !motionEnabled ? 0 : (drift ? -10 : 10)
+                        )
+                        .animation(.easeInOut(duration: effectiveInterval), value: drift)
+                }
+                CinemaAtmosphereView(palette: palette, style: style, active: active)
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                LinearGradient(
+                    colors: [Color.black.opacity(0.44), .clear],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+                LinearGradient(
+                    colors: [palette.secondaryColor.opacity(0.18), .clear],
+                    startPoint: .topTrailing,
+                    endPoint: .center
+                )
+                LinearGradient(
+                    colors: [Color.black.opacity(0.14), OGTVTheme.background.opacity(0.54), OGTVTheme.background.opacity(0.98)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            // The GPU layer reads the artwork's colours and paints light,
-            // flare, dust and grain over the still image.
-            CinemaAtmosphereView(palette: palette, style: style, active: active)
-            LinearGradient(
-                colors: [Color.black.opacity(0.34), .clear],
-                startPoint: .top,
-                endPoint: .center
-            )
-            LinearGradient(
-                colors: [palette.secondaryColor.opacity(0.18), .clear],
-                startPoint: .topTrailing,
-                endPoint: .center
-            )
-            LinearGradient(
-                colors: [Color.black.opacity(0.08), OGTVTheme.background.opacity(0.44), OGTVTheme.background.opacity(0.98)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
         .task(id: rotationKey) {
             index = 0
             drift = false
