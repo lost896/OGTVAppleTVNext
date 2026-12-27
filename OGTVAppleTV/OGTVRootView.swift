@@ -109,7 +109,7 @@ struct OGTVRootView: View {
         .fullScreenCover(item: $destination, onDismiss: {
             Task { @MainActor in
                 await Task.yield()
-                focusBottomBar(selectedTab)
+                focusHomeBar(selectedTab)
             }
         }) { destination in
             switch destination {
@@ -129,7 +129,7 @@ struct OGTVRootView: View {
         .fullScreenCover(isPresented: $showingSettings, onDismiss: {
             Task { @MainActor in
                 await Task.yield()
-                focusBottomBar(DockSlot.settings)
+                focusHomeBar(DockSlot.settings)
             }
         }) {
             ExperienceSettings(close: { showingSettings = false })
@@ -139,7 +139,7 @@ struct OGTVRootView: View {
         .fullScreenCover(isPresented: $showingAmbient, onDismiss: {
             Task { @MainActor in
                 await Task.yield()
-                focusBottomBar(selectedTab)
+                focusHomeBar(selectedTab)
             }
         }) {
             AmbientCinemaView(items: ambientItems, close: { showingAmbient = false })
@@ -148,7 +148,7 @@ struct OGTVRootView: View {
         .fullScreenCover(isPresented: $showingProfiles, onDismiss: {
             Task { @MainActor in
                 await Task.yield()
-                focusBottomBar(selectedTab)
+                focusHomeBar(selectedTab)
             }
         }) {
             ProfileSwitcherView(close: { showingProfiles = false })
@@ -167,62 +167,64 @@ struct OGTVRootView: View {
                 )
                 .ignoresSafeArea()
             }
-            switch selectedTab {
-            case DockSlot.movies:
-                CatalogExperience(
-                    kind: "movie",
-                    open: { destination = .title($0) },
-                    navigationFocus: $navigationFocus,
-                    lastFocusedCard: $lastMovieCard,
-                    returnRequest: returnToLibrary
-                )
-            case DockSlot.series:
-                CatalogExperience(
-                    kind: "tv",
-                    open: { destination = .title($0) },
-                    navigationFocus: $navigationFocus,
-                    lastFocusedCard: $lastSeriesCard,
-                    returnRequest: returnToLibrary
-                )
-            case DockSlot.collections:
-                CollectionsExperience(
-                    navigationFocus: $navigationFocus,
-                    lastFocusedCard: $lastCollectionCard,
-                    returnRequest: returnToLibrary,
-                    active: !rootCoverVisible
-                )
-            case DockSlot.myList:
-                MyListExperience(
-                    open: { destination = .title($0) },
-                    browse: {
-                        selectedTab = DockSlot.movies
-                        focusBottomBar(DockSlot.movies)
-                    },
-                    navigationFocus: $navigationFocus,
-                    lastFocusedCard: $lastMyListCard,
-                    returnRequest: returnToLibrary
-                )
-            default:
-                HomeExperience(
-                    open: { destination = .title($0) },
-                    resume: { destination = .resume($0) },
-                    startAmbient: { showingAmbient = true },
-                    openProfiles: { showingProfiles = true },
-                    active: !rootCoverVisible,
-                    focusScope: browsingFocusScope,
-                    prefersHeroFocus: navigationFocus == nil
-                )
-            }
-            VStack {
-                Spacer()
-                bottomBar
+            VStack(spacing: 0) {
+                homeBar
+                ZStack {
+                    switch selectedTab {
+                    case DockSlot.movies:
+                        CatalogExperience(
+                            kind: "movie",
+                            open: { destination = .title($0) },
+                            navigationFocus: $navigationFocus,
+                            lastFocusedCard: $lastMovieCard,
+                            returnRequest: returnToLibrary
+                        )
+                    case DockSlot.series:
+                        CatalogExperience(
+                            kind: "tv",
+                            open: { destination = .title($0) },
+                            navigationFocus: $navigationFocus,
+                            lastFocusedCard: $lastSeriesCard,
+                            returnRequest: returnToLibrary
+                        )
+                    case DockSlot.collections:
+                        CollectionsExperience(
+                            navigationFocus: $navigationFocus,
+                            lastFocusedCard: $lastCollectionCard,
+                            returnRequest: returnToLibrary,
+                            active: !rootCoverVisible
+                        )
+                    case DockSlot.myList:
+                        MyListExperience(
+                            open: { destination = .title($0) },
+                            browse: {
+                                selectedTab = DockSlot.movies
+                                focusHomeBar(DockSlot.movies)
+                            },
+                            navigationFocus: $navigationFocus,
+                            lastFocusedCard: $lastMyListCard,
+                            returnRequest: returnToLibrary
+                        )
+                    default:
+                        HomeExperience(
+                            open: { destination = .title($0) },
+                            resume: { destination = .resume($0) },
+                            startAmbient: { showingAmbient = true },
+                            openProfiles: { showingProfiles = true },
+                            active: !rootCoverVisible,
+                            focusScope: browsingFocusScope,
+                            prefersHeroFocus: navigationFocus == nil
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onExitCommand {
             // Home needs this too: its hero/rails do not share the catalog's
             // focus binding. Back must explicitly request the visible dock.
             guard destination == nil, !showingSearch, !showingSettings, !showingAmbient, !showingProfiles else { return }
-            focusBottomBar(selectedTab)
+            focusHomeBar(selectedTab)
         }
         .focusScope(browsingFocusScope)
         .onChange(of: navigationFocus) { _, target in
@@ -266,7 +268,7 @@ struct OGTVRootView: View {
         .onExitCommand { }
     }
 
-    private var bottomBar: some View {
+    private var homeBar: some View {
         HStack(spacing: 10) {
             tab("house.fill", "Home", DockSlot.home)
             tab("film", "Movies", DockSlot.movies)
@@ -294,10 +296,10 @@ struct OGTVRootView: View {
         .padding(.vertical, 12)
         .ogtvGlass(cornerRadius: 28)
         .padding(.horizontal, 52)
-        .padding(.bottom, 22)
+        .padding(.top, 16)
         .focusSection()
         .onMoveCommand { direction in
-            if direction == .up, (DockSlot.movies...DockSlot.myList).contains(selectedTab) {
+            if direction == .down, (DockSlot.movies...DockSlot.myList).contains(selectedTab) {
                 returnToLibrary += 1
             }
         }
@@ -306,7 +308,7 @@ struct OGTVRootView: View {
                 destination = .title(item)
                 pendingSearchItem = nil
             } else {
-                Task { @MainActor in await Task.yield(); focusBottomBar(DockSlot.search) }
+                Task { @MainActor in await Task.yield(); focusHomeBar(DockSlot.search) }
             }
         }) {
             NativeSearchExperience(
@@ -343,7 +345,7 @@ struct OGTVRootView: View {
         .prefersDefaultFocus(navigationFocus == .dock(index), in: browsingFocusScope)
     }
 
-    private func focusBottomBar(_ index: Int) {
+    private func focusHomeBar(_ index: Int) {
         navigationFocus = .dock(index)
         Task { @MainActor in await Task.yield(); resetFocus(in: browsingFocusScope) }
     }
@@ -703,6 +705,7 @@ private struct HomeExperience: View {
                 }
                 .padding(.vertical, 18)
             }
+            .scrollClipDisabled()
         }
     }
 
@@ -734,6 +737,7 @@ private struct HomeExperience: View {
                     .padding(.vertical, 18)
                     .padding(.leading, 10)
                 }
+                .scrollClipDisabled()
             }
         }
     }
@@ -755,6 +759,7 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
+                .scrollClipDisabled()
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -792,6 +797,7 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
+                .scrollClipDisabled()
             }
         }
     }
@@ -809,6 +815,7 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
+                .scrollClipDisabled()
             }
         }
     }
@@ -1080,9 +1087,10 @@ struct PosterFocusStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .focusEffectDisabled()
-            .scaleEffect(configuration.isPressed ? 0.98 : (focused ? 1.055 : 1))
+            // The ring is wider than the card and is drawn before the scale
+            // effect, so it scales with the card and stays clear of the poster and text.
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius + 3, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius + 10, style: .continuous)
                     .stroke(
                         LinearGradient(
                             colors: focused
@@ -1091,10 +1099,11 @@ struct PosterFocusStyle: ButtonStyle {
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: focused ? 2.5 : 0
+                        lineWidth: focused ? 4 : 0
                     )
-                    .padding(-5)
+                    .padding(-10)
             }
+            .scaleEffect(configuration.isPressed ? 0.98 : (focused ? 1.04 : 1))
             .shadow(color: focused ? OGTVTheme.accent.opacity(0.32) : .clear, radius: 22, y: 10)
             .brightness(configuration.isPressed ? -0.12 : 0)
             .offset(y: focused ? -4 : 0)

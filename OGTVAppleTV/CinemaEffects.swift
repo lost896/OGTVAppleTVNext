@@ -684,25 +684,47 @@ struct CinemaOrb: View {
     }
 }
 
-/// Branded full-screen loading state with GPU ambience.
+/// Branded full-screen loading state. With a poster URL it shows the poster
+/// on a plain dark screen instead of the orb and ambience.
 struct CinemaBootView: View {
     let title: String
     var subtitle: String = ""
+    var poster: String = ""
     @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var hasPoster: Bool { !poster.isEmpty }
 
     var body: some View {
         ZStack {
             OGTVTheme.background.ignoresSafeArea()
-            CinemaAtmosphereView(palette: .brand, style: .screening, intensity: 0.9)
-                .ignoresSafeArea()
+            if !hasPoster {
+                CinemaAtmosphereView(palette: .brand, style: .screening, intensity: 0.9)
+                    .ignoresSafeArea()
+            }
             VStack(spacing: 18) {
-                CinemaOrb(size: 112)
-                    .scaleEffect(breathe ? 1.04 : 0.97)
-                    .animation(
-                        reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true),
-                        value: breathe
-                    )
+                if hasPoster {
+                    OGTVArtwork(url: poster, title: title)
+                        .frame(width: 260, height: 390)
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                        }
+                        .shadow(color: .black.opacity(0.55), radius: 28, y: 14)
+                        .scaleEffect(breathe ? 1.025 : 0.985)
+                        .animation(
+                            reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true),
+                            value: breathe
+                        )
+                } else {
+                    CinemaOrb(size: 112)
+                        .scaleEffect(breathe ? 1.04 : 0.97)
+                        .animation(
+                            reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true),
+                            value: breathe
+                        )
+                }
                 Text("OGTV")
                     .font(.system(size: 17, weight: .black))
                     .tracking(5)

@@ -998,8 +998,10 @@ final class APIClient: ObservableObject {
     }
 
     @discardableResult
-    func reportMaintenanceIssue(_ contentKey: String, issue: String) async -> String {
-        guard ["playback", "subtitle", "artwork", "metadata", "wrong_title"].contains(issue) else { return "" }
+    func reportMaintenanceIssue(_ contentKey: String, issue: String) async -> (ok: Bool, message: String) {
+        guard ["playback", "subtitle", "artwork", "metadata", "wrong_title"].contains(issue) else {
+            return (false, "This issue type is not supported.")
+        }
         do {
             var request = URLRequest(url: endpoint("api", "maintenance", "report"))
             request.httpMethod = "POST"
@@ -1018,11 +1020,11 @@ final class APIClient: ObservableObject {
                 ? "\(issue.uppercased()) REPORT SENT TO CATALOG MAINTAINER"
                 : serverMessage
             feedMessage = message
-            return message
+            return (true, message)
         } catch {
             let message = "COULD NOT REPORT \(issue.uppercased()): \(error.localizedDescription)"
             feedMessage = message
-            return message
+            return (false, message)
         }
     }
 

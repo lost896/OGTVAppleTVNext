@@ -274,6 +274,7 @@ private struct CollectionWorldExperience: View {
                         }
                         .padding(.vertical, 18)
                     }
+                    .scrollClipDisabled()
                     if members.isEmpty {
                         Text("No films are listed in this collection yet.")
                             .foregroundStyle(OGTVTheme.textSecondary)
@@ -403,6 +404,7 @@ private struct CollectionWorldExperience: View {
                 }
                 .padding(15)
             }
+            .scrollClipDisabled()
             Button("Cancel") { dismissCandidates() }
                 .buttonStyle(OGTVFocusStyle())
                 .focusEffectDisabled()

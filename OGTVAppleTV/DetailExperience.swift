@@ -28,6 +28,7 @@ struct DetailExperience: View {
     @State private var loading = false
     @State private var error: String?
     @State private var reportMessage: String?
+    @State private var reportFailed = false
     @State private var resume: WatchProgress?
     @State private var pendingNext: EpisodeRecord?
     @State private var nextCountdown = 5
@@ -113,7 +114,8 @@ struct DetailExperience: View {
             if loading, player == nil {
                 CinemaBootView(
                     title: "Preparing your screening",
-                    subtitle: activeEpisode.map { "\(content.title) · \($0.title)" } ?? content.title
+                    subtitle: activeEpisode.map { "\(content.title) · \($0.title)" } ?? content.title,
+                    poster: content.poster
                 )
                 .ignoresSafeArea()
                 .transition(.opacity)
@@ -333,7 +335,7 @@ struct DetailExperience: View {
                     .lineLimit(3)
                     .foregroundStyle(OGTVTheme.textSecondary)
                 HStack(alignment: .top, spacing: 18) {
-                    poster(content.metadata.seasons.first(where: { $0.season == season })?.poster ?? content.poster, width: 202, height: 303)
+                    poster(seasonPoster(season), width: 202, height: 303)
                         .overlay(alignment: .topTrailing) {
                             if completeSeason(season) {
                                 Image(systemName: "checkmark.circle.fill")
@@ -393,6 +395,7 @@ struct DetailExperience: View {
 
             VStack(alignment: .leading, spacing: 18) {
                 SectionHeading(eyebrow: "EVERY CHAPTER", title: "Episode guide", trailing: "\(episodes.count) EPISODES")
+                if seasons.count > 1 { seasonRail }
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
@@ -437,6 +440,84 @@ struct DetailExperience: View {
         }
         .padding(.horizontal, 64)
         .padding(.vertical, 50)
+    }
+
+    private func seasonPoster(_ value: Int) -> String {
+        let url = content.metadata.seasons.first(where: { $0.season == value })?.poster ?? ""
+        return url.isEmpty ? content.poster : url
+    }
+
+    /// One poster per season. Select a poster to jump the episode guide to that season.
+    private var seasonRail: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 14) {
+                ForEach(seasons, id: \.self) { value in
+                    Button {
+                        jumpToSeason(value)
+                    } label: {
+                        VStack(spacing: 7) {
+                            OGTVArtwork(url: seasonPoster(value), title: "\(content.title) · Season \(value)")
+                                .frame(width: 92, height: 138)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(
+                                            season == value ? OGTVTheme.accent : Color.white.opacity(0.12),
+                                            lineWidth: season == value ? 2.5 : 1
+                                        )
+                                }
+                                .overlay(alignment: .topTrailing) {
+                                    if completeSeason(value) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(OGTVTheme.success)
+                                            .padding(7)
+                                            .shadow(radius: 3)
+                                    }
+                                }
+                            Text("Season \(value)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(season == value ? OGTVTheme.accent : OGTVTheme.textSecondary)
+                                .lineLimit(1)
+                                .frame(width: 92)
+                        }
+                    }
+                    .buttonStyle(PosterFocusStyle(cornerRadius: 12))
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 12)
+        }
+        .scrollClipDisabled()
+    }
+
+    private func jumpToSeason(_ value: Int) {
+        guard seasons.contains(value) else { return }
+        let target = episodes.first { $0.season == value && $0.isPlaybackAvailable }
+            ?? episodes.first { $0.season == value }
+        seasonFocusTask?.cancel()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { season = value }
+        seasonTargetEpisode = target?.id
+        guard let target else { return }
+        // Wait for the lazy episode rows to mount, then move focus there.
+        // Retry a few times: a far season takes longer to mount its first row.
+        seasonFocusTask = Task { @MainActor in
+            for attempt in 0..<5 {
+                do {
+                    try await Task.sleep(for: .milliseconds(attempt == 0 ? 140 : 110))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                if focused == target.id {
+                    seasonTargetEpisode = nil
+                    return
+                }
+                focused = target.id
+            }
+            if !Task.isCancelled { seasonTargetEpisode = nil }
+        }
     }
 
     private func seriesActionTitle(_ ep: EpisodeRecord) -> String {
@@ -616,6 +697,7 @@ struct DetailExperience: View {
                 }
                 .padding(.vertical, 16)
             }
+            .scrollClipDisabled()
         }
     }
 
@@ -664,6 +746,7 @@ struct DetailExperience: View {
                 }
                 .padding(.vertical, 16)
             }
+            .scrollClipDisabled()
         }
     }
 
@@ -729,16 +812,25 @@ struct DetailExperience: View {
     private var reportControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                Task { reportMessage = await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") }
+                Task {
+                    let result = await api.reportMaintenanceIssue(content.contentKey, issue: "metadata")
+                    reportFailed = !result.ok
+                    reportMessage = result.message
+                }
             } label: {
-                Label(reportMessage == nil ? "Wrong title or episodes? Report it" : "Report sent to the PC backend", systemImage: "flag")
+                Label(
+                    reportMessage == nil
+                        ? "Wrong title or episodes? Report it"
+                        : (reportFailed ? "Report not sent. Try again" : "Report sent to the PC backend"),
+                    systemImage: reportFailed ? "exclamationmark.triangle.fill" : "flag"
+                )
             }
             .buttonStyle(OGTVFocusStyle())
             .focusEffectDisabled()
             if let reportMessage {
-                Label(reportMessage, systemImage: "checkmark.circle.fill")
+                Label(reportMessage, systemImage: reportFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(OGTVTheme.accent)
+                    .foregroundStyle(reportFailed ? OGTVTheme.warning : OGTVTheme.accent)
                     .lineLimit(2)
             }
         }
@@ -766,6 +858,7 @@ struct DetailExperience: View {
 
     private func prepare() async {
         reportMessage = nil
+        reportFailed = false
         do {
             let loaded = try await api.loadTitle(item.parentContentKey ?? item.contentKey, refresh: true)
             try Task.checkCancellation()
