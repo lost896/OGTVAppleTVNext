@@ -68,7 +68,7 @@ struct CatalogExperience: View {
                             emptyState
                         }
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 264), spacing: 20)], spacing: 34) {
                             ForEach(items) { item in
                                 HomeCard(item: item, open: { open(item) })
                                     .id(item.contentKey)
@@ -424,7 +424,7 @@ struct SearchExperience: View {
                 .foregroundStyle(OGTVTheme.warning)
         }
         if !results.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 28)], spacing: 38) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 274), spacing: 20)], spacing: 38) {
                 ForEach(results) { item in
                     HomeCard(item: item, open: { openResult(item) }, posterWidth: 250)
                 }
@@ -462,7 +462,7 @@ struct SearchExperience: View {
                 trailing: "\(providerResults.count) RESULTS",
                 titleSize: 42
             )
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 28)], spacing: 38) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 274), spacing: 20)], spacing: 38) {
                 ForEach(providerResults) { item in
                     HomeCard(item: item, open: { importTitle(item) }, posterWidth: 250)
                 }

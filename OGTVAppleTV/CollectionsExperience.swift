@@ -74,7 +74,7 @@ struct CollectionsExperience: View {
                         .padding(.vertical, 64)
                         .ogtvGlass(cornerRadius: 28)
                     }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 30)], spacing: 36) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 284), spacing: 24)], spacing: 36) {
                         ForEach(groups) { group in
                             collectionCard(group)
                                 .id("collection:\(group.id)")

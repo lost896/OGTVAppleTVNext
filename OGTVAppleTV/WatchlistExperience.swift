@@ -116,7 +116,7 @@ struct MyListExperience: View {
                     if items.isEmpty {
                         emptyState
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 264), spacing: 20)], spacing: 34) {
                             ForEach(items) { item in
                                 HomeCard(item: item, open: { open(item) })
                                     .id(item.contentKey)

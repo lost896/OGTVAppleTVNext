@@ -6,7 +6,7 @@ enum OGTVTheme {
     static let panel = Color.white.opacity(0.07)
     static let panelStrong = Color.black.opacity(0.40)
     static let textSecondary = Color.white.opacity(0.68)
-    static let textTertiary = Color.white.opacity(0.46)
+    static let textTertiary = Color.white.opacity(0.63)
     static let accent = Color(red: 74 / 255, green: 218 / 255, blue: 238 / 255)
     static let accentSoft = Color(red: 170 / 255, green: 242 / 255, blue: 252 / 255)
     static let secondary = Color(red: 138 / 255, green: 124 / 255, blue: 255 / 255)
@@ -191,13 +191,13 @@ struct SectionHeading: View {
     let eyebrow: String
     let title: String
     var trailing: String? = nil
-    var titleSize: CGFloat = 36
+    var titleSize: CGFloat = 40
 
     var body: some View {
         HStack(alignment: .lastTextBaseline) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(eyebrow.uppercased())
-                    .font(.system(size: 13, weight: .black))
+                    .font(.system(size: 16, weight: .black))
                     .tracking(2.2)
                     .foregroundStyle(OGTVTheme.accent)
                 Text(title)
@@ -206,7 +206,7 @@ struct SectionHeading: View {
             Spacer()
             if let trailing {
                 Text(trailing.uppercased())
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 17, weight: .bold))
                     .tracking(1.2)
                     .foregroundStyle(OGTVTheme.textSecondary)
             }

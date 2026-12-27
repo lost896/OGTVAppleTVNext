@@ -317,7 +317,7 @@ struct OGTVRootView: View {
             tab("bookmark.fill", "My List", DockSlot.myList)
             Button { searchSeed = ""; showingSearch = true } label: {
                 Label("Search", systemImage: "magnifyingglass")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
             }
             .buttonStyle(OGTVFocusStyle())
             .focusEffectDisabled()
@@ -366,9 +366,9 @@ struct OGTVRootView: View {
         Button { selectedTab = index } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 18, weight: .bold))
                 Text(title)
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                 if index == DockSlot.myList, watchlist.count > 0 {
                     Text("\(watchlist.count)")
                         .font(.system(size: 12, weight: .black))
@@ -476,11 +476,11 @@ private struct HomeExperience: View {
                     VStack(alignment: .leading, spacing: 38) {
                         header.id("home-top")
                         hero.frame(minHeight: geometry.size.height * 0.56, alignment: .bottom)
+                        if !watchlist.saved.isEmpty {
+                            rail("My List", eyebrow: "SAVED FOR LATER", items: watchlist.items, widescreen: true)
+                        }
                         if !api.previouslyWatchedItems.isEmpty { continueRail }
                         if !api.recommendationItems.isEmpty { topTenRail }
-                        if !watchlist.saved.isEmpty {
-                            rail("My List", eyebrow: "SAVED FOR LATER", items: watchlist.items)
-                        }
                         theaterShelf
                         episodeShelf
                         recentSearches
@@ -762,10 +762,10 @@ private struct HomeExperience: View {
                         )
                     }
                 }
-                .padding(.vertical, 18)
+                .padding(.vertical, 26)
             }
-            .contentMargins(.horizontal, 28, for: .scrollContent)
-            .padding(.horizontal, -28)
+            .contentMargins(.horizontal, 32, for: .scrollContent)
+            .padding(.horizontal, -32)
         }
     }
 
@@ -794,10 +794,10 @@ private struct HomeExperience: View {
                             RankedHomeCard(item: pair.element, rank: pair.offset + 1, open: { open(pair.element) })
                         }
                     }
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 26)
                 }
-                .contentMargins(.horizontal, 28, for: .scrollContent)
-                .padding(.horizontal, -28)
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .padding(.horizontal, -32)
             }
         }
     }
@@ -814,13 +814,13 @@ private struct HomeExperience: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 24) {
                         ForEach(api.theaterItems) { item in
-                            WideHomeCard(item: item, open: { open(item) })
+                            HomeCard(item: item, open: { open(item) })
                         }
                     }
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 26)
                 }
-                .contentMargins(.horizontal, 28, for: .scrollContent)
-                .padding(.horizontal, -28)
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .padding(.horizontal, -32)
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -875,10 +875,10 @@ private struct HomeExperience: View {
                             EpisodeHomeCard(item: item, releases: group, open: { open(item) })
                         }
                     }
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 26)
                 }
-                .contentMargins(.horizontal, 28, for: .scrollContent)
-                .padding(.horizontal, -28)
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .padding(.horizontal, -32)
             }
         }
     }
@@ -901,28 +901,32 @@ private struct HomeExperience: View {
                         }
                         .padding(.vertical, 20)
                     }
-                    .contentMargins(.horizontal, 28, for: .scrollContent)
-                    .padding(.horizontal, -28)
+                    .contentMargins(.horizontal, 32, for: .scrollContent)
+                    .padding(.horizontal, -32)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func rail(_ title: String, eyebrow: String, items: [MediaItem]) -> some View {
+    private func rail(_ title: String, eyebrow: String, items: [MediaItem], widescreen: Bool = false) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeading(eyebrow: eyebrow, title: title, trailing: "\(items.count) TITLES")
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(items) { item in
-                            HomeCard(item: item, open: { open(item) })
+                            if widescreen {
+                                WideHomeCard(item: item, open: { open(item) })
+                            } else {
+                                HomeCard(item: item, open: { open(item) })
+                            }
                         }
                     }
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 26)
                 }
-                .contentMargins(.horizontal, 28, for: .scrollContent)
-                .padding(.horizontal, -28)
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .padding(.horizontal, -32)
             }
         }
     }
@@ -965,10 +969,10 @@ private struct ContinueWatchingCard: View {
                     HStack(alignment: .bottom, spacing: 16) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(item.title)
-                                .font(.system(size: 26, weight: .semibold, design: .serif))
+                                .font(.system(size: 28, weight: .semibold, design: .serif))
                                 .lineLimit(1)
                             Text(subtitle)
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.system(size: 18, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(1)
                         }
@@ -981,13 +985,13 @@ private struct ContinueWatchingCard: View {
                     if progress > 0 {
                         CinemaProgressBar(value: progress, height: 5, tint: OGTVTheme.accent)
                         Text(progressLabel)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.64))
                     }
                 }
                 .padding(22)
             }
-            .frame(width: 430, height: 242)
+            .frame(width: 460, height: 259)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -1005,13 +1009,14 @@ private struct ContinueWatchingCard: View {
 struct HomeCard: View {
     let item: MediaItem
     let open: () -> Void
-    var posterWidth: CGFloat = 215
+    var posterWidth: CGFloat = 240
+    var subtitle: String? = nil
 
     private var posterHeight: CGFloat { (posterWidth * 305 / 215).rounded() }
-    private var titleSize: CGFloat { posterWidth >= 240 ? 20 : 17 }
-    private var metaSize: CGFloat { posterWidth >= 240 ? 15 : 13 }
-    private var ratingSize: CGFloat { posterWidth >= 240 ? 15 : 13 }
-    private var ratingIconSize: CGFloat { posterWidth >= 240 ? 13 : 11 }
+    private var titleSize: CGFloat { posterWidth >= 240 ? 23 : 20 }
+    private var metaSize: CGFloat { posterWidth >= 240 ? 17 : 15 }
+    private var ratingSize: CGFloat { posterWidth >= 240 ? 17 : 15 }
+    private var ratingIconSize: CGFloat { posterWidth >= 240 ? 15 : 13 }
 
     private var progress: Double {
         guard item.durationSeconds > 0, item.positionSeconds > 0 else { return 0 }
@@ -1053,19 +1058,27 @@ struct HomeCard: View {
                     .font(.system(size: titleSize, weight: .semibold))
                     .lineLimit(1)
                     .frame(width: posterWidth, alignment: .leading)
-                HStack(spacing: 6) {
-                    if let year = item.year { Text(String(year)) }
-                    if item.year != nil { Text("·") }
-                    Text(item.kind == "tv" ? "Series" : "Film")
-                    if !item.runtime.isEmpty {
-                        Text("·")
-                        Text(item.runtime)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: metaSize, weight: .bold))
+                        .foregroundStyle(OGTVTheme.accent)
+                        .lineLimit(1)
+                        .frame(width: posterWidth, alignment: .leading)
+                } else {
+                    HStack(spacing: 6) {
+                        if let year = item.year { Text(String(year)) }
+                        if item.year != nil { Text("·") }
+                        Text(item.kind == "tv" ? "Series" : "Film")
+                        if !item.runtime.isEmpty {
+                            Text("·")
+                            Text(item.runtime)
+                        }
                     }
+                    .font(.system(size: metaSize, weight: .medium))
+                    .foregroundStyle(OGTVTheme.textTertiary)
+                    .lineLimit(1)
+                    .frame(width: posterWidth, alignment: .leading)
                 }
-                .font(.system(size: metaSize, weight: .medium))
-                .foregroundStyle(OGTVTheme.textTertiary)
-                .lineLimit(1)
-                .frame(width: posterWidth, alignment: .leading)
             }
         }
         .buttonStyle(PosterFocusStyle(cornerRadius: 18))
@@ -1082,12 +1095,12 @@ private struct RankedHomeCard: View {
         HomeCard(item: item, open: open)
             .overlay(alignment: .topLeading) {
                 Text("#\(rank)")
-                    .font(.system(size: 17, weight: .black))
+                    .font(.system(size: 20, weight: .black))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 7)
                     .background(OGTVTheme.accent, in: Capsule())
-                    .padding(9)
+                    .padding(21)
                     .allowsHitTesting(false)
                     .accessibilityLabel("Rank \(rank)")
             }
@@ -1102,24 +1115,24 @@ private struct WideHomeCard: View {
         Button(action: open) {
             ZStack(alignment: .bottomLeading) {
                 OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
-                    .frame(width: 430, height: 242)
+                    .frame(width: 460, height: 259)
                 LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title)
-                        .font(.system(size: 25, weight: .semibold, design: .serif))
+                        .font(.system(size: 28, weight: .semibold, design: .serif))
                         .lineLimit(1)
                     HStack(spacing: 8) {
                         if let year = item.year { Text(String(year)) }
                         if let rating = item.rating { Text(String(format: "★ %.1f", rating)).foregroundStyle(OGTVTheme.gold) }
                         if let genre = splitGenres(item.genres).first { Text(genre) }
                     }
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(.white.opacity(0.74))
                     .lineLimit(1)
                 }
                 .padding(22)
             }
-            .frame(width: 430, height: 242)
+            .frame(width: 460, height: 259)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1141,33 +1154,7 @@ private struct EpisodeHomeCard: View {
     }
 
     var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 10) {
-                ZStack(alignment: .bottomLeading) {
-                    OGTVArtwork(url: item.backdrop.isEmpty ? item.poster : item.backdrop, title: item.title)
-                        .frame(width: 380, height: 214)
-                    LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(episodeLabel.uppercased())
-                            .font(.system(size: 12, weight: .black))
-                            .tracking(1.7)
-                            .foregroundStyle(OGTVTheme.accent)
-                        Text(item.title)
-                            .font(.system(size: 22, weight: .semibold, design: .serif))
-                            .lineLimit(1)
-                    }
-                    .padding(18)
-                }
-                .frame(width: 380, height: 214)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                }
-            }
-        }
-        .buttonStyle(PosterFocusStyle(cornerRadius: 20))
-        .focusEffectDisabled()
+        HomeCard(item: item, open: open, subtitle: episodeLabel)
     }
 }
 
@@ -1190,11 +1177,11 @@ struct PosterFocusStyle: ButtonStyle {
         configuration.label
             .environment(\.posterMotionActive, focused)
             .focusEffectDisabled()
-            // The ring is wider than the card and is drawn before the scale
-            // effect, so it scales with the card and stays clear of the poster and text.
+            .scaleEffect(configuration.isPressed ? 0.98 : (focused ? 1.025 : 1))
+            .padding(12)
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius + 10, style: .continuous)
-                    .stroke(
+                    .strokeBorder(
                         LinearGradient(
                             colors: focused
                                 ? [OGTVTheme.accentSoft, OGTVTheme.accent, OGTVTheme.secondary]
@@ -1204,12 +1191,9 @@ struct PosterFocusStyle: ButtonStyle {
                         ),
                         lineWidth: focused ? 4 : 0
                     )
-                    .padding(-10)
             }
-            .scaleEffect(configuration.isPressed ? 0.98 : (focused ? 1.04 : 1))
-            .shadow(color: focused ? OGTVTheme.accent.opacity(0.32) : .clear, radius: 22, y: 10)
+            .shadow(color: focused ? OGTVTheme.accent.opacity(0.32) : .clear, radius: 12, y: 4)
             .brightness(configuration.isPressed ? -0.12 : 0)
-            .offset(y: focused ? -4 : 0)
             .animation(.spring(response: 0.26, dampingFraction: 0.78), value: focused)
     }
 }

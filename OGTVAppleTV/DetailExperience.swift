@@ -481,12 +481,12 @@ struct DetailExperience: View {
     /// The overview displays seasons, not every episode. Only a selected season
     /// mounts its episode rows, avoiding the huge focus graph of long shows.
     private var seasonGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 22, alignment: .top)], spacing: 28) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 204), spacing: 18, alignment: .top)], spacing: 28) {
             ForEach(seasons, id: \.self) { value in
                 Button { jumpToSeason(value) } label: {
                     VStack(alignment: .leading, spacing: 9) {
                         OGTVArtwork(url: seasonPoster(value), title: "\(content.title) · Season \(value)")
-                            .frame(width: 166, height: 249)
+                            .frame(width: 180, height: 270)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(alignment: .topTrailing) {
                                 if completeSeason(value) {
@@ -504,7 +504,7 @@ struct DetailExperience: View {
                             .font(.system(size: 14))
                             .foregroundStyle(OGTVTheme.textSecondary)
                     }
-                    .frame(width: 166, alignment: .leading)
+                    .frame(width: 180, alignment: .leading)
                 }
                 .buttonStyle(PosterFocusStyle(cornerRadius: 14))
                 .focusEffectDisabled()
