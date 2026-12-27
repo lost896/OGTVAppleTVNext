@@ -589,6 +589,7 @@ final class SearchQueryModel: ObservableObject {
 struct NativeSearchExperience: UIViewControllerRepresentable {
     @EnvironmentObject private var api: APIClient
     let profileID: String?
+    var initialQuery = ""
     let open: (MediaItem) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(profileID: profileID) }
@@ -607,6 +608,10 @@ struct NativeSearchExperience: UIViewControllerRepresentable {
         search.searchBar.autocorrectionType = .no
         context.coordinator.query.setSearchText = { [weak search] value in
             search?.searchBar.text = value
+        }
+        if !initialQuery.isEmpty {
+            search.searchBar.text = initialQuery
+            context.coordinator.query.text = initialQuery
         }
         let container = NativeSearchContainer(searchController: search)
         container.definesPresentationContext = true

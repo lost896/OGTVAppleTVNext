@@ -45,6 +45,9 @@ struct OGTVRootView: View {
     @State private var lastCollectionCard: String?
     @State private var lastMyListCard: String?
     @State private var returnToLibrary = 0
+    @State private var homeTopRequest = 0
+    @State private var searchSeed = ""
+    @State private var recentTerms: [String] = []
     @FocusState private var navigationFocus: LibraryNavigationFocus?
 
     private var rootCoverVisible: Bool {
@@ -82,6 +85,7 @@ struct OGTVRootView: View {
         .task { await api.loadHome() }
         .onChange(of: api.activeProfile?.id, initial: true) { _, profileID in
             watchlist.activate(profileID: profileID)
+            recentTerms = SearchQueryModel(profileID: profileID).recents
         }
         .onChange(of: api.home == nil) { _, isNil in
             guard !isNil else { return }
@@ -211,6 +215,9 @@ struct OGTVRootView: View {
                             resume: { destination = .resume($0) },
                             startAmbient: { showingAmbient = true },
                             openProfiles: { showingProfiles = true },
+                            search: { term in searchSeed = term; showingSearch = true },
+                            topRequest: homeTopRequest,
+                            recentTerms: recentTerms,
                             active: !rootCoverVisible,
                             focusScope: browsingFocusScope,
                             prefersHeroFocus: navigationFocus == nil
@@ -224,7 +231,12 @@ struct OGTVRootView: View {
             // Home needs this too: its hero/rails do not share the catalog's
             // focus binding. Back must explicitly request the visible dock.
             guard destination == nil, !showingSearch, !showingSettings, !showingAmbient, !showingProfiles else { return }
-            focusHomeBar(selectedTab)
+            if selectedTab == DockSlot.home {
+                navigationFocus = nil
+                homeTopRequest += 1
+            } else {
+                focusHomeBar(selectedTab)
+            }
         }
         .focusScope(browsingFocusScope)
         .onChange(of: navigationFocus) { _, target in
@@ -275,7 +287,7 @@ struct OGTVRootView: View {
             tab("tv", "Series", DockSlot.series)
             tab("square.stack.3d.up.fill", "Collections", DockSlot.collections)
             tab("bookmark.fill", "My List", DockSlot.myList)
-            Button { showingSearch = true } label: {
+            Button { searchSeed = ""; showingSearch = true } label: {
                 Label("Search", systemImage: "magnifyingglass")
                     .font(.system(size: 17, weight: .bold))
             }
@@ -304,6 +316,8 @@ struct OGTVRootView: View {
             }
         }
         .fullScreenCover(isPresented: $showingSearch, onDismiss: {
+            searchSeed = ""
+            recentTerms = SearchQueryModel(profileID: api.activeProfile?.id).recents
             if let item = pendingSearchItem {
                 destination = .title(item)
                 pendingSearchItem = nil
@@ -313,6 +327,7 @@ struct OGTVRootView: View {
         }) {
             NativeSearchExperience(
                 profileID: api.activeProfile?.id,
+                initialQuery: searchSeed,
                 open: { pendingSearchItem = $0; showingSearch = false }
             )
             .environmentObject(api)
@@ -377,6 +392,9 @@ private struct HomeExperience: View {
     let resume: (MediaItem) -> Void
     let startAmbient: () -> Void
     let openProfiles: () -> Void
+    let search: (String) -> Void
+    let topRequest: Int
+    let recentTerms: [String]
     let active: Bool
     let focusScope: Namespace.ID
     let prefersHeroFocus: Bool
@@ -424,9 +442,10 @@ private struct HomeExperience: View {
                 active: active
             )
             GeometryReader { geometry in
+                ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 38) {
-                        header
+                        header.id("home-top")
                         hero.frame(minHeight: geometry.size.height * 0.56, alignment: .bottom)
                         if !api.previouslyWatchedItems.isEmpty { continueRail }
                         if !api.recommendationItems.isEmpty { topTenRail }
@@ -435,10 +454,21 @@ private struct HomeExperience: View {
                         }
                         theaterShelf
                         episodeShelf
+                        recentSearches
                         Spacer(minLength: 170)
                     }
                     .padding(.horizontal, 72)
                     .padding(.top, 42)
+                }
+                .onChange(of: topRequest) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("home-top", anchor: .top) }
+                    Task { @MainActor in await Task.yield(); heroControl = .primary }
+                }
+                .onChange(of: heroControl) { _, control in
+                    if control != nil {
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("home-top", anchor: .top) }
+                    }
+                }
                 }
             }
         }
@@ -790,14 +820,38 @@ private struct HomeExperience: View {
                     trailing: "\(api.episodeItems.count) EPISODES"
                 )
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 22) {
-                        ForEach(api.episodeItems) { item in
+                    HStack(alignment: .top, spacing: 22) {
+                        ForEach(Array(api.episodeItems.enumerated()), id: \.offset) { pair in
+                            let item = pair.element
                             EpisodeHomeCard(item: item, open: { open(item) })
                         }
                     }
                     .padding(.vertical, 18)
                 }
                 .scrollClipDisabled()
+            }
+        }
+    }
+
+    private var recentSearches: some View {
+        let terms = recentTerms
+        return Group {
+            if !terms.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    SectionHeading(eyebrow: "YOUR ACTIVITY", title: "Recently Searched")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(terms, id: \.self) { term in
+                                Button { search(term) } label: {
+                                    Label(term, systemImage: "magnifyingglass")
+                                }
+                                .buttonStyle(OGTVFocusStyle())
+                                .focusEffectDisabled()
+                            }
+                        }
+                        .padding(.vertical, 14)
+                    }
+                }
             }
         }
     }
@@ -972,25 +1026,18 @@ private struct RankedHomeCard: View {
     let open: () -> Void
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            Text(String(format: "%02d", rank))
-                .font(.system(size: 150, weight: .black, design: .rounded))
-                .lineLimit(1)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.46), OGTVTheme.accent.opacity(0.10)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .shadow(color: OGTVTheme.accent.opacity(0.24), radius: 18, y: 6)
-                .offset(x: -8, y: -36)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            HomeCard(item: item, open: open)
-                .padding(.leading, 62)
-        }
-        .frame(width: 290, height: 361, alignment: .bottomLeading)
+        HomeCard(item: item, open: open)
+            .overlay(alignment: .topLeading) {
+                Text("#\(rank)")
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(OGTVTheme.accent, in: Capsule())
+                    .padding(9)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Rank \(rank)")
+            }
     }
 }
 

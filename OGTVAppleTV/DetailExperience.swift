@@ -37,7 +37,7 @@ struct DetailExperience: View {
     @State private var playbackTask: Task<Void, Never>?
     @State private var playbackFailure: String?
     @State private var pendingRetry: (key: String, episode: EpisodeRecord?, position: Double)?
-    @State private var selectedBackdrop: String?
+    @State private var titleGroups: [MovieGroup] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: String?
     @FocusState private var upNextFocused: Bool
@@ -63,13 +63,7 @@ struct DetailExperience: View {
     }
 
     private var backgroundURLs: [String] {
-        var urls: [String] = []
-        if let selectedBackdrop { urls.append(selectedBackdrop) }
-        urls.append(content.backdrop)
-        urls.append(content.poster)
-        urls.append(contentsOf: content.metadata.backdrops)
-        urls.append(contentsOf: content.metadata.images)
-        return urls
+        [content.backdrop] + content.metadata.backdrops + content.metadata.images + [content.poster]
     }
 
     private var genreLine: String {
@@ -79,13 +73,6 @@ struct DetailExperience: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
             .joined(separator: " · ")
-    }
-
-    private var galleryImages: [String] {
-        guard content.kind == "movie" else { return [] }
-        var seen = Set<String>()
-        return (content.metadata.backdrops + content.metadata.images)
-            .filter { !$0.isEmpty && $0 != content.backdrop && seen.insert($0).inserted }
     }
 
     private var trailerURL: URL? {
@@ -100,7 +87,8 @@ struct DetailExperience: View {
                 urls: backgroundURLs,
                 title: content.title,
                 style: content.kind == "tv" ? .series : .screening,
-                active: player == nil && trailer == nil && openedMovie == nil && !loading
+                active: player == nil && trailer == nil && openedMovie == nil && !loading,
+                rotationSeconds: 14
             )
             if content.kind == "tv" {
                 seriesRoom.disabled(pendingNext != nil || (loading && player == nil))
@@ -134,7 +122,6 @@ struct DetailExperience: View {
             }
         }
         .task(id: item.contentKey) {
-            selectedBackdrop = nil
             await prepare()
         }
         .onExitCommand {
@@ -240,7 +227,7 @@ struct DetailExperience: View {
                 VStack(alignment: .leading, spacing: 30) {
                     Spacer(minLength: max(48, geometry.size.height * 0.27))
                     HStack(alignment: .bottom, spacing: 38) {
-                        poster(content.poster, width: 235, height: 350)
+                        poster(content.poster, width: 310, height: 460)
                         VStack(alignment: .leading, spacing: 16) {
                             eyebrow("THE SCREENING ROOM")
                             Text(content.title)
@@ -255,7 +242,7 @@ struct DetailExperience: View {
                             }
                             Text(content.overview)
                                 .font(.system(size: 20))
-                                .lineLimit(4)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(.white.opacity(0.82))
                             movieActions
                             reportControls
@@ -265,7 +252,9 @@ struct DetailExperience: View {
                         Spacer(minLength: 0)
                     }
                     if let collection, collection.releasedMembers.count > 1 { timeline(collection) }
-                    if !galleryImages.isEmpty { galleryRail }
+                    ForEach(titleGroups) { group in
+                        groupTimeline(group)
+                    }
                     if !content.metadata.cast.isEmpty { castRail }
                     Spacer(minLength: 26)
                 }
@@ -335,7 +324,8 @@ struct DetailExperience: View {
                     .lineLimit(3)
                     .foregroundStyle(OGTVTheme.textSecondary)
                 HStack(alignment: .top, spacing: 18) {
-                    poster(seasonPoster(season), width: 202, height: 303)
+                    VStack(alignment: .leading, spacing: 12) {
+                        poster(seasonPoster(season), width: 202, height: 303)
                         .overlay(alignment: .topTrailing) {
                             if completeSeason(season) {
                                 Image(systemName: "checkmark.circle.fill")
@@ -345,6 +335,20 @@ struct DetailExperience: View {
                                     .shadow(radius: 4)
                             }
                         }
+                        if episodes.filter(\.isPlaybackAvailable).count >= 10 {
+                            Button {
+                                if let episode = episodes.filter(\.isPlaybackAvailable).randomElement() {
+                                    season = episode.season
+                                    play(key(episode), episode: episode)
+                                }
+                            } label: {
+                                Label("Random episode", systemImage: "shuffle")
+                                    .font(.system(size: 17, weight: .semibold))
+                            }
+                            .buttonStyle(OGTVFocusStyle())
+                            .focusEffectDisabled()
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 12) {
                         if let episode = currentSeriesEpisode {
                             Button {
@@ -420,6 +424,10 @@ struct DetailExperience: View {
                                     .background(OGTVTheme.background.opacity(0.85))
                                     .id("season-header-\(value)")
                                 }
+                            }
+                            if !content.metadata.cast.isEmpty {
+                                castRail
+                                    .padding(.top, 24)
                             }
                         }
                         .padding(8)
@@ -701,44 +709,29 @@ struct DetailExperience: View {
         }
     }
 
-    private var galleryRail: some View {
+    private func groupTimeline(_ group: MovieGroup) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionHeading(
-                eyebrow: "LOOK CLOSER",
-                title: "Gallery",
-                trailing: "\(min(galleryImages.count, 12)) STILLS"
-            )
+            SectionHeading(eyebrow: "CONNECTED STORIES", title: group.name)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 20) {
-                    ForEach(Array(galleryImages.prefix(12)), id: \.self) { url in
-                        let isSelected = selectedBackdrop == url
+                HStack(spacing: 26) {
+                    ForEach(group.releasedMembers) { member in
                         Button {
-                            withAnimation(.easeInOut(duration: 0.6)) {
-                                selectedBackdrop = isSelected ? nil : url
+                            if let key = member.contentKey {
+                                Task { openedMovie = try? await api.loadTitle(key, refresh: true) }
+                            } else {
+                                error = "This film is not available in your library yet."
                             }
                         } label: {
-                            OGTVArtwork(url: url, title: content.title)
-                                .frame(width: 300, height: 169)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(
-                                            isSelected ? OGTVTheme.accent : Color.white.opacity(0.10),
-                                            lineWidth: isSelected ? 2.5 : 1
-                                        )
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    if isSelected {
-                                        Text("ON SCREEN")
-                                            .font(.system(size: 11, weight: .black))
-                                            .tracking(1.4)
-                                            .foregroundStyle(Color.black.opacity(0.85))
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
-                                            .background(OGTVTheme.accent, in: Capsule())
-                                            .padding(10)
-                                    }
-                                }
+                            VStack(alignment: .leading, spacing: 10) {
+                                poster(member.poster, width: 155, height: 230)
+                                Text(member.title)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .lineLimit(1)
+                                Text(releaseDate(member.releaseDate))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(OGTVTheme.textSecondary)
+                            }
+                            .frame(width: 155, alignment: .leading)
                         }
                         .buttonStyle(PosterFocusStyle(cornerRadius: 16))
                         .focusEffectDisabled()
@@ -898,9 +891,33 @@ struct DetailExperience: View {
             } else {
                 let loadedResume = try? await api.loadWatchProgress(content.contentKey)
                 let loadedCollection = try? await api.loadMovieCollection(content.contentKey)
+                let loadedGroups = try? await api.loadTitleGroups(content.contentKey, sort: "release")
+                var resolvedCollection = loadedCollection
+                var resolvedGroups = loadedGroups?.groups ?? []
+                if resolvedCollection?.collection == nil && resolvedGroups.isEmpty {
+                    // A duplicate library entry can lack the TMDB match held by its
+                    // same-title, same-year counterpart. Use that match for links only.
+                    if let results = try? await api.searchDatabase(content.title),
+                       let year = content.year {
+                        let matches = results.results.filter {
+                            $0.kind == "movie" && $0.contentKey != content.contentKey &&
+                            $0.year == year && $0.title.caseInsensitiveCompare(content.title) == .orderedSame
+                        }
+                        for match in matches {
+                            let candidate = try? await api.loadMovieCollection(match.contentKey)
+                            let groups = try? await api.loadTitleGroups(match.contentKey, sort: "release")
+                            if candidate?.collection != nil || !(groups?.groups.isEmpty ?? true) {
+                                resolvedCollection = candidate
+                                resolvedGroups = groups?.groups ?? []
+                                break
+                            }
+                        }
+                    }
+                }
                 try Task.checkCancellation()
                 resume = loadedResume
-                collection = loadedCollection
+                collection = resolvedCollection
+                titleGroups = resolvedGroups.filter { !$0.releasedMembers.isEmpty && $0.name != resolvedCollection?.collection?.name }
                 if autoplay { play(content.contentKey) }
             }
         } catch is CancellationError {

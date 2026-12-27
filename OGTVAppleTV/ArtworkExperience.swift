@@ -141,6 +141,7 @@ struct CinematicBackground: View {
     let title: String
     var style: CinemaAtmosphereStyle = .ambient
     var active: Bool = true
+    var rotationSeconds: Double? = nil
     @State private var index = 0
     @State private var drift = false
     @State private var palette: CinemaPalette = .brand
@@ -158,6 +159,8 @@ struct CinematicBackground: View {
         api.artworkURL(currentURL)
     }
 
+    private var effectiveInterval: Double { max(rotationSeconds ?? interval, rotationSeconds == nil ? 30 : 8) }
+
     private struct RotationKey: Hashable {
         let urls: [String]
         let active: Bool
@@ -165,7 +168,7 @@ struct CinematicBackground: View {
     }
 
     private var rotationKey: RotationKey {
-        RotationKey(urls: usable, active: active, seconds: Int(interval))
+        RotationKey(urls: usable, active: active, seconds: Int(effectiveInterval))
     }
 
     var body: some View {
@@ -178,7 +181,7 @@ struct CinematicBackground: View {
                         x: reduceMotion || !motionEnabled ? 0 : (drift ? -28 : 20),
                         y: reduceMotion || !motionEnabled ? 0 : (drift ? -12 : 10)
                     )
-                    .animation(.easeInOut(duration: max(interval, 30)), value: drift)
+                    .animation(.easeInOut(duration: effectiveInterval), value: drift)
             }
             // The GPU layer reads the artwork's colours and paints light,
             // flare, dust and grain over the still image.
@@ -205,12 +208,12 @@ struct CinematicBackground: View {
             drift = false
             guard active, !usable.isEmpty else { return }
             while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: max(interval, 30))) { drift.toggle() }
+                withAnimation(.easeInOut(duration: effectiveInterval)) { drift.toggle() }
                 if usable.count > 1, let next = api.artworkURL(usable[(index + 1) % usable.count]) {
                     Task { _ = try? await OGTVArtworkPipeline.shared.image(for: next) }
                 }
                 do {
-                    try await Task.sleep(for: .seconds(max(interval, 30)))
+                    try await Task.sleep(for: .seconds(effectiveInterval))
                 } catch {
                     return
                 }
