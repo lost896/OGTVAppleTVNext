@@ -174,11 +174,11 @@ struct MetadataPill: View {
     var body: some View {
         HStack(spacing: 6) {
             if let systemImage {
-                Image(systemName: systemImage).font(.system(size: 13, weight: .bold))
+                Image(systemName: systemImage).font(.system(size: 16, weight: .bold))
             }
             Text(text)
         }
-        .font(.system(size: 16, weight: .semibold))
+        .font(.system(size: 20, weight: .semibold))
         .foregroundStyle(tint.opacity(0.94))
         .padding(.horizontal, 13)
         .padding(.vertical, 8)

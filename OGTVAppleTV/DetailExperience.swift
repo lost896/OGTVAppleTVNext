@@ -328,7 +328,7 @@ struct DetailExperience: View {
                         HStack(spacing: 20) {
                             Button { returnToSeasonPosters() } label: {
                                 Label("All seasons", systemImage: "chevron.left")
-                                    .font(.system(size: 20, weight: .semibold))
+                                    .font(.system(size: 24, weight: .semibold))
                             }
                             .buttonStyle(OGTVFocusStyle())
                             .focusEffectDisabled()
@@ -385,22 +385,22 @@ struct DetailExperience: View {
     private var seriesHeader: some View {
         HStack(alignment: .top, spacing: 40) {
             // Series art here, not a duplicate of the selected season poster.
-            poster(content.poster, width: 235, height: 352)
+            poster(content.poster, width: 265, height: 398)
             VStack(alignment: .leading, spacing: 16) {
                 eyebrow("THE SERIES ROOM")
                 Text(content.title)
-                    .font(.system(size: 56, weight: .semibold, design: .serif))
+                    .font(.system(size: 64, weight: .semibold, design: .serif))
                     .lineLimit(2)
                     .shadow(color: .black.opacity(0.45), radius: 14, y: 5)
                 facts
                 if !genreLine.isEmpty {
                     Text(genreLine)
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 24, weight: .semibold))
                         .foregroundStyle(OGTVTheme.accent)
                         .lineLimit(2)
                 }
                 Text(content.overview)
-                    .font(.system(size: 23, weight: .medium))
+                    .font(.system(size: 28, weight: .medium))
                     .foregroundStyle(.white.opacity(0.90))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 1100, alignment: .leading)
@@ -438,7 +438,7 @@ struct DetailExperience: View {
                         .focusEffectDisabled()
                     }
                 }
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 24, weight: .semibold))
                 reportControls
                 errorLabel
             }
@@ -456,12 +456,12 @@ struct DetailExperience: View {
     /// The overview displays seasons, not every episode. Only a selected season
     /// mounts its episode rows, avoiding the huge focus graph of long shows.
     private var seasonGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 204), spacing: 18, alignment: .top)], spacing: 28) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 238), spacing: 18, alignment: .top)], spacing: 28) {
             ForEach(seasons, id: \.self) { value in
                 Button { jumpToSeason(value) } label: {
                     VStack(alignment: .leading, spacing: 9) {
                         OGTVArtwork(url: seasonPoster(value), title: "\(content.title) · Season \(value)")
-                            .frame(width: 180, height: 270)
+                            .frame(width: 214, height: 321)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(alignment: .topTrailing) {
                                 if completeSeason(value) {
@@ -473,13 +473,13 @@ struct DetailExperience: View {
                                 }
                             }
                         Text(value == 0 ? "Specials" : "Season \(value)")
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.system(size: 24, weight: .semibold))
                         let rows = episodes.filter { $0.season == value }
                         Text("\(rows.count) episodes")
-                            .font(.system(size: 14))
+                            .font(.system(size: 19))
                             .foregroundStyle(OGTVTheme.textSecondary)
                     }
-                    .frame(width: 180, alignment: .leading)
+                    .frame(width: 214, alignment: .leading)
                 }
                 .buttonStyle(PosterFocusStyle(cornerRadius: 14))
                 .focusEffectDisabled()
@@ -554,40 +554,40 @@ struct DetailExperience: View {
                 }
             } label: {
                 HStack(spacing: 18) {
-                    if !slim { poster(ep.thumbnailURL, width: 205, height: 116) }
+                    if !slim { poster(ep.thumbnailURL, width: 258, height: 145) }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
                             Text(String(format: "%02d", ep.episode))
-                                .font(.system(size: 17, weight: .black, design: .monospaced))
+                                .font(.system(size: 23, weight: .black, design: .monospaced))
                                 .foregroundStyle(OGTVTheme.accent)
                             Text(ep.title)
-                                .font(.system(size: slim ? 19 : 23, weight: .semibold))
+                                .font(.system(size: slim ? 25 : 30, weight: .semibold))
                                 .lineLimit(1)
                         }
                         if !slim {
                             Text(ep.description)
-                                .font(.system(size: 17))
-                                .lineLimit(3)
-                                .foregroundStyle(OGTVTheme.textSecondary)
+                                .font(.system(size: 23, weight: .medium))
+                                .lineLimit(4)
+                                .foregroundStyle(.white.opacity(0.88))
                             if let progress = ep.progressPercent, progress > 0, progress < 90, !completed, !locked {
                                 CinemaProgressBar(value: progress / 100, height: 4, tint: OGTVTheme.accent)
                                     .frame(maxWidth: 340)
                             }
                             if let date = ep.airDate {
                                 Text(releaseDate(date))
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.white.opacity(0.48))
+                                    .font(.system(size: 19))
+                                    .foregroundStyle(.white.opacity(0.73))
                             }
                         }
                     }
                     Spacer(minLength: 12)
                     if locked {
                         Label(ep.airDate.map(releaseDate) ?? "Coming soon", systemImage: "lock.fill")
-                            .font(.system(size: 15))
+                            .font(.system(size: 20))
                             .foregroundStyle(.white.opacity(0.58))
                     } else if completed {
                         Label("Completed", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(OGTVTheme.success)
                         Image(systemName: expanded.contains(ep.id) ? "chevron.up" : "chevron.down")
                             .font(.system(size: 13))
@@ -595,11 +595,11 @@ struct DetailExperience: View {
                         HStack(spacing: 10) {
                             if let progress = ep.progressPercent, progress > 0 {
                                 Text("\(Int(progress))%")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 19, weight: .bold))
                                     .foregroundStyle(OGTVTheme.accent)
                             }
                             Image(systemName: "play.fill")
-                                .font(.system(size: 23))
+                                .font(.system(size: 30))
                                 .foregroundStyle(OGTVTheme.accent)
                         }
                     }
@@ -607,7 +607,7 @@ struct DetailExperience: View {
                 .padding(slim ? 18 : 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    focusedRow ? Color.white.opacity(0.10) : Color.black.opacity(0.24),
+                    focusedRow ? Color.black.opacity(0.78) : Color.black.opacity(0.64),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                 )
                 .overlay {
@@ -808,7 +808,7 @@ struct DetailExperience: View {
             }
             if let reportStatus {
                 Label(reportStatus.label, systemImage: reportStatus.succeeded ? "checkmark.circle.fill" : (reportStatus.terminal ? "exclamationmark.triangle" : "clock"))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(reportStatus.terminal && !reportStatus.succeeded ? OGTVTheme.warning : OGTVTheme.accent)
                     .fixedSize(horizontal: false, vertical: true)
                 if reportStatus.succeeded {
@@ -824,12 +824,12 @@ struct DetailExperience: View {
             }
             if let reportMessage {
                 Text(reportMessage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(reportFailed ? OGTVTheme.warning : OGTVTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .font(.system(size: 15, weight: .semibold))
+        .font(.system(size: 19, weight: .semibold))
     }
 
     private func submitWrongTitleReport() async {
