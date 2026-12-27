@@ -16,6 +16,7 @@ struct DetailExperience: View {
     @AppStorage("ogtv.upnext.seconds") private var nextSeconds = 5.0
     @State private var detail: MediaItem?
     @State private var season = 1
+    @State private var showingSeasonEpisodes = false
     @State private var expanded = Set<String>()
     @State private var watched = Set<String>()
     @State private var collection: MovieCollectionResponse?
@@ -135,6 +136,8 @@ struct DetailExperience: View {
         .onExitCommand {
             if let next = pendingNext {
                 dismissUpNext(focusOn: next)
+            } else if content.kind == "tv", showingSeasonEpisodes {
+                returnToSeasonPosters()
             } else {
                 close()
             }
@@ -406,49 +409,58 @@ struct DetailExperience: View {
             .frame(width: 422, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 18) {
-                SectionHeading(eyebrow: "EVERY CHAPTER", title: "Episode guide", trailing: "\(episodes.count) EPISODES")
-                if seasons.count > 1 { seasonRail }
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
-                            ForEach(seasons, id: \.self) { value in
-                                Section {
-                                    ForEach(episodes.filter { $0.season == value }) { ep in
-                                        episodeRow(ep).id(ep.id)
-                                    }
-                                } header: {
-                                    HStack {
-                                        Text("Season \(value)")
-                                            .font(.system(size: 25, weight: .semibold, design: .serif))
-                                        Spacer()
-                                        if completeSeason(value) {
-                                            Label("Completed", systemImage: "checkmark.circle.fill")
-                                                .font(.system(size: 15))
-                                                .foregroundStyle(OGTVTheme.success)
-                                        }
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 16)
-                                    .background(OGTVTheme.background.opacity(0.85))
-                                    .id("season-header-\(value)")
+                if showingSeasonEpisodes {
+                    HStack(spacing: 18) {
+                        Button { returnToSeasonPosters() } label: {
+                            Label("All seasons", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(OGTVFocusStyle())
+                        .focusEffectDisabled()
+                        SectionHeading(eyebrow: "EPISODE GUIDE", title: season == 0 ? "Specials" : "Season \(season)", trailing: "\(visible.count) EPISODES")
+                    }
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                ForEach(visible) { ep in
+                                    episodeRow(ep).id(ep.id)
                                 }
                             }
-                            if !content.metadata.cast.isEmpty {
-                                castRail
-                                    .padding(.top, 24)
+                            .padding(12)
+                        }
+                        .onChange(of: focused) { _, id in
+                            guard let id, visible.contains(where: { $0.id == id }) else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                proxy.scrollTo(id, anchor: .center)
                             }
                         }
-                        .padding(8)
-                    }
-                    .onChange(of: focused) { _, id in
-                        guard let id, let ep = episodes.first(where: { $0.id == id }) else { return }
-                        season = ep.season
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                            proxy.scrollTo(id, anchor: .center)
+                        .onChange(of: seasonTargetEpisode) { _, target in
+                            if let target { proxy.scrollTo(target, anchor: .center) }
+                        }
+                        .onAppear {
+                            if let target = seasonTargetEpisode { proxy.scrollTo(target, anchor: .top) }
                         }
                     }
-                    .onChange(of: seasonTargetEpisode) { _, target in
-                        if let target { proxy.scrollTo(target, anchor: .center) }
+                } else {
+                    SectionHeading(eyebrow: "EVERY CHAPTER", title: "Seasons", trailing: "\(seasons.count) SEASONS · \(episodes.count) EPISODES")
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 32) {
+                                seasonGrid
+                                if !content.metadata.cast.isEmpty { castRail }
+                                if seasons.isEmpty {
+                                    Text("No episodes are available yet.").foregroundStyle(OGTVTheme.textSecondary)
+                                }
+                            }
+                            .padding(14)
+                        }
+                        .onChange(of: focused) { _, id in
+                            if let id, id.hasPrefix("season-poster-") {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                        .onAppear {
+                            proxy.scrollTo("season-poster-\(season)", anchor: .center)
+                        }
                     }
                 }
             }
@@ -463,50 +475,52 @@ struct DetailExperience: View {
         return url.isEmpty ? content.poster : url
     }
 
-    /// One poster per season. Select a poster to jump the episode guide to that season.
-    private var seasonRail: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 14) {
-                ForEach(seasons, id: \.self) { value in
-                    Button {
-                        jumpToSeason(value)
-                    } label: {
-                        VStack(spacing: 7) {
-                            OGTVArtwork(url: seasonPoster(value), title: "\(content.title) · Season \(value)")
-                                .frame(width: 92, height: 138)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(
-                                            season == value ? OGTVTheme.accent : Color.white.opacity(0.12),
-                                            lineWidth: season == value ? 2.5 : 1
-                                        )
+    /// The overview displays seasons, not every episode. Only a selected season
+    /// mounts its episode rows, avoiding the huge focus graph of long shows.
+    private var seasonGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 22, alignment: .top)], spacing: 28) {
+            ForEach(seasons, id: \.self) { value in
+                Button { jumpToSeason(value) } label: {
+                    VStack(alignment: .leading, spacing: 9) {
+                        OGTVArtwork(url: seasonPoster(value), title: "\(content.title) · Season \(value)")
+                            .frame(width: 166, height: 249)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(alignment: .topTrailing) {
+                                if completeSeason(value) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(OGTVTheme.success)
+                                        .padding(10)
+                                        .shadow(radius: 3)
                                 }
-                                .overlay(alignment: .topTrailing) {
-                                    if completeSeason(value) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 18))
-                                            .foregroundStyle(OGTVTheme.success)
-                                            .padding(7)
-                                            .shadow(radius: 3)
-                                    }
-                                }
-                            Text("Season \(value)")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(season == value ? OGTVTheme.accent : OGTVTheme.textSecondary)
-                                .lineLimit(1)
-                                .frame(width: 92)
-                        }
+                            }
+                        Text(value == 0 ? "Specials" : "Season \(value)")
+                            .font(.system(size: 20, weight: .semibold))
+                        let rows = episodes.filter { $0.season == value }
+                        Text("\(rows.count) episodes")
+                            .font(.system(size: 14))
+                            .foregroundStyle(OGTVTheme.textSecondary)
                     }
-                    .buttonStyle(PosterFocusStyle(cornerRadius: 12))
-                    .focusEffectDisabled()
+                    .frame(width: 166, alignment: .leading)
                 }
+                .buttonStyle(PosterFocusStyle(cornerRadius: 14))
+                .focusEffectDisabled()
+                .focused($focused, equals: "season-poster-\(value)")
+                .id("season-poster-\(value)")
             }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 12)
         }
-        .contentMargins(.horizontal, 28, for: .scrollContent)
-        .padding(.horizontal, -28)
+    }
+
+    private func returnToSeasonPosters() {
+        seasonFocusTask?.cancel()
+        seasonTargetEpisode = nil
+        showingSeasonEpisodes = false
+        focused = nil
+        seasonFocusTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard !Task.isCancelled else { return }
+            focused = "season-poster-\(season)"
+        }
     }
 
     private func jumpToSeason(_ value: Int) {
@@ -514,7 +528,9 @@ struct DetailExperience: View {
         let target = episodes.first { $0.season == value && $0.isPlaybackAvailable }
             ?? episodes.first { $0.season == value }
         seasonFocusTask?.cancel()
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { season = value }
+        focused = nil
+        season = value
+        showingSeasonEpisodes = true
         seasonTargetEpisode = target?.id
         guard let target else { return }
         // Wait for the lazy episode rows to mount, then move focus there.
@@ -653,33 +669,6 @@ struct DetailExperience: View {
         }
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: watched.contains(ep.id))
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.88), value: expanded.contains(ep.id))
-        .onMoveCommand { direction in
-            if direction == .left { switchSeason(-1, from: ep) }
-            else if direction == .right { switchSeason(1, from: ep) }
-        }
-    }
-
-    private func switchSeason(_ step: Int, from episode: EpisodeRecord) {
-        guard let index = seasons.firstIndex(of: season), seasons.indices.contains(index + step) else { return }
-        let nextSeason = seasons[index + step]
-        let target = episodes.filter { $0.season == nextSeason }.min {
-            abs($0.episode - episode.episode) < abs($1.episode - episode.episode)
-        }
-        seasonFocusTask?.cancel()
-        seasonTargetEpisode = target?.id
-        focused = nil
-        withAnimation(.easeInOut(duration: 0.2)) { season = nextSeason }
-        // Wait for the new lazy rows to be mounted before restoring focus.
-        seasonFocusTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(100))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            focused = target?.id
-            seasonTargetEpisode = nil
-        }
     }
 
     // MARK: - Detail sections
@@ -974,7 +963,7 @@ struct DetailExperience: View {
                 if target?.isPlaybackAvailable == false { target = nil }
                 target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
                 season = target?.season ?? 1
-                focused = target?.id
+                if !showingSeasonEpisodes { focused = "season-poster-\(season)" }
                 try Task.checkCancellation()
                 if autoplay, let target, target.isPlaybackAvailable {
                     play(key(target), episode: target)
@@ -1170,6 +1159,7 @@ struct DetailExperience: View {
     private func dismissUpNext(focusOn episode: EpisodeRecord) {
         pendingNext = nil
         season = episode.season
+        showingSeasonEpisodes = true
         seasonFocusTask?.cancel()
         seasonTargetEpisode = episode.id
         seasonFocusTask = Task { @MainActor in

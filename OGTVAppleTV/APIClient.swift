@@ -733,16 +733,77 @@ final class APIClient: ObservableObject {
         return try JSONDecoder().decode(PlaybackResponse.self, from: data)
     }
 
-    func searchProvider(_ query: String) async throws -> ProviderSearchResponse {
+    func searchProvider(
+        _ query: String, expected: MovieGroupMember? = nil,
+        progress: @escaping (String) -> Void = { _ in }
+    ) async throws -> ProviderSearchResponse {
         var components = URLComponents(url: endpoint("api", "provider", "search"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let expected {
+            items.append(URLQueryItem(name: "title", value: expected.title))
+            items.append(URLQueryItem(name: "tmdb_id", value: String(expected.tmdbID)))
+            if let year = expected.year { items.append(URLQueryItem(name: "year", value: String(year))) }
+        }
+        components.queryItems = items
         guard let url = components.url else { throw URLError(.badURL) }
+        func read(_ url: URL) async throws -> ProviderSearchResponse {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: url)
+            return try JSONDecoder().decode(ProviderSearchResponse.self, from: data)
+        }
+        var found = try await read(url)
+        while ["queued", "checking", "searching"].contains(found.status ?? "") {
+            guard let id = found.jobID else { throw URLError(.cannotParseResponse) }
+            progress(collectionJobMessage(found.message, cooldown: found.cooldownSeconds))
+            try await Task.sleep(for: .seconds(5))
+            try Task.checkCancellation()
+            found = try await read(endpoint("api", "provider", "search", id))
+        }
+        if found.status == "failed" {
+            throw NSError(domain: "OGTVProviderSearch", code: 1, userInfo: [NSLocalizedDescriptionKey: found.message ?? "Provider search failed."])
+        }
+        return found
+    }
+
+    func collectionJobMessage(_ message: String?, cooldown: Int?) -> String {
+        if let seconds = cooldown, seconds > 0 {
+            return "Queued · provider cooldown \(seconds / 60)m \(seconds % 60)s"
+        }
+        return message ?? "Checking title identity…"
+    }
+
+    func resolveCollectionMember(
+        _ member: MovieGroupMember, candidateKey: String? = nil,
+        progress: @escaping (String) -> Void
+    ) async throws -> CollectionResolveResponse {
+        let url = endpoint("api", "collections", "resolve")
         var request = URLRequest(url: url)
+        request.httpMethod = "POST"
         request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = ["title": member.title, "tmdb_id": member.tmdbID]
+        if let year = member.year { body["year"] = year }
+        if let candidateKey { body["content_key"] = candidateKey }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await perform(request)
         try validate(response, data: data, url: url)
-        return try JSONDecoder().decode(ProviderSearchResponse.self, from: data)
+        var result = try JSONDecoder().decode(CollectionResolveResponse.self, from: data)
+        while ["queued", "checking", "episodes_pending"].contains(result.status) {
+            guard let id = result.jobID else { throw URLError(.cannotParseResponse) }
+            progress(collectionJobMessage(result.message, cooldown: result.cooldownSeconds))
+            try await Task.sleep(for: .seconds(5))
+            let pollURL = endpoint("api", "collections", "resolve", id)
+            var poll = URLRequest(url: pollURL)
+            poll.timeoutInterval = requestTimeout
+            poll.cachePolicy = .reloadIgnoringLocalCacheData
+            let (payload, res) = try await perform(poll)
+            try validate(res, data: payload, url: pollURL)
+            result = try JSONDecoder().decode(CollectionResolveResponse.self, from: payload)
+        }
+        return result
     }
 
     func searchDatabase(_ query: String) async throws -> DatabaseSearchResponse {
@@ -762,6 +823,8 @@ final class APIClient: ObservableObject {
     func importProviderTitle(
         _ contentKey: String,
         expectedTitle: String? = nil,
+        expectedYear: Int? = nil,
+        expectedTmdbID: Int? = nil,
         progress: @escaping (_ percent: Double, _ status: String, _ message: String?) -> Void = { _, _, _ in }
     ) async throws -> MediaItem {
         let importURL = endpoint("api", "provider", "import")
@@ -769,7 +832,11 @@ final class APIClient: ObservableObject {
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["content_key": contentKey])
+        var importBody: [String: Any] = ["content_key": contentKey]
+        if let expectedTitle { importBody["expected_title"] = expectedTitle }
+        if let expectedYear { importBody["expected_year"] = expectedYear }
+        if let expectedTmdbID { importBody["expected_tmdb_id"] = expectedTmdbID }
+        request.httpBody = try JSONSerialization.data(withJSONObject: importBody)
         let (data, response) = try await perform(request)
         try validate(response, data: data, url: importURL)
         let started = try JSONDecoder().decode(ProviderImportResponse.self, from: data)
@@ -785,7 +852,8 @@ final class APIClient: ObservableObject {
         }
 
         progress(5, started.status ?? "importing", started.status)
-        for _ in 0..<30 {
+        for _ in 0..<1440 {
+            try Task.checkCancellation()
             let jobURL = endpoint("api", "provider", "import", jobID)
             var jobRequest = URLRequest(url: jobURL)
             jobRequest.timeoutInterval = requestTimeout
@@ -818,7 +886,7 @@ final class APIClient: ObservableObject {
                     NSLocalizedDescriptionKey: job.error ?? job.message ?? "Provider import failed."
                 ])
             default:
-                try await Task.sleep(for: .seconds(1))
+                try await Task.sleep(for: .seconds(5))
             }
         }
         throw NSError(domain: "OGTVProviderImport", code: 2, userInfo: [

@@ -278,6 +278,47 @@ struct ProviderSearchResponse: Decodable {
     let imported: Int
     let results: [MediaItem]
     let message: String?
+    let status: String?
+    let jobID: String?
+    let cooldownSeconds: Int?
+    enum CodingKeys: String, CodingKey {
+        case imported, results, message, status
+        case jobID = "job_id", cooldownSeconds = "cooldown_seconds"
+    }
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        imported = try box.decodeIfPresent(Int.self, forKey: .imported) ?? 0
+        results = try box.decodeIfPresent([MediaItem].self, forKey: .results) ?? []
+        message = try box.decodeIfPresent(String.self, forKey: .message)
+        status = try box.decodeIfPresent(String.self, forKey: .status)
+        if let string = try? box.decode(String.self, forKey: .jobID) { jobID = string }
+        else if let number = try? box.decode(Int.self, forKey: .jobID) { jobID = String(number) }
+        else { jobID = nil }
+        cooldownSeconds = try box.decodeIfPresent(Int.self, forKey: .cooldownSeconds)
+    }
+}
+
+struct CollectionResolveResponse: Decodable {
+    let status: String
+    let contentKey: String?
+    let jobID: String?
+    let results: [MediaItem]
+    let message: String?
+    let cooldownSeconds: Int?
+    enum CodingKeys: String, CodingKey {
+        case status, contentKey = "content_key", jobID = "job_id", results, message, cooldownSeconds = "cooldown_seconds"
+    }
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        status = try box.decode(String.self, forKey: .status)
+        contentKey = try box.decodeIfPresent(String.self, forKey: .contentKey)
+        if let string = try? box.decode(String.self, forKey: .jobID) { jobID = string }
+        else if let number = try? box.decode(Int.self, forKey: .jobID) { jobID = String(number) }
+        else { jobID = nil }
+        results = try box.decodeIfPresent([MediaItem].self, forKey: .results) ?? []
+        message = try box.decodeIfPresent(String.self, forKey: .message)
+        cooldownSeconds = try box.decodeIfPresent(Int.self, forKey: .cooldownSeconds)
+    }
 }
 
 struct DatabaseSearchResponse: Decodable {

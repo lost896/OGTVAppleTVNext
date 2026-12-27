@@ -178,6 +178,9 @@ struct CollectionWorldExperience: View {
     @State private var opened: MediaItem?
     @State private var candidates: [MediaItem] = []
     @State private var expectedTitle = ""
+    @State private var expectedMember: MovieGroupMember?
+    @State private var providerCandidates = false
+    @State private var jobMessage = "Checking your library…"
     @State private var busy = false
     @State private var progress = 0.0
     @State private var message: String?
@@ -304,7 +307,12 @@ struct CollectionWorldExperience: View {
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
         }
         .onExitCommand {
-            if busy { return }
+            if busy {
+                workTask?.cancel()
+                message = "Verification continues on Core if already queued."
+                if let selectingMemberID { restoreMemberFocus(selectingMemberID) }
+                return
+            }
             if !candidates.isEmpty {
                 dismissCandidates()
             } else {
@@ -334,7 +342,9 @@ struct CollectionWorldExperience: View {
                     .multilineTextAlignment(.center)
                 CinemaProgressBar(value: progress / 100, height: 6, tint: OGTVTheme.accent)
                     .frame(width: 450)
-                Text(progress > 0 ? "Adding to your library · \(Int(progress))%" : "Finding your film")
+                Text(jobMessage)
+                    .multilineTextAlignment(.center)
+                Text("Press Back to leave the job running on Core")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(OGTVTheme.textSecondary)
             }
@@ -431,6 +441,9 @@ struct CollectionWorldExperience: View {
         progress = 0
         message = nil
         expectedTitle = member.title
+        expectedMember = member
+        providerCandidates = false
+        jobMessage = "Checking your library…"
         selectingMemberID = member.id
         workTask?.cancel()
         workTask = Task {
@@ -441,17 +454,13 @@ struct CollectionWorldExperience: View {
                     try Task.checkCancellation()
                     opened = loaded
                 } else {
-                    let response = try await api.searchProvider(member.providerSearchQuery)
+                    let result = try await api.resolveCollectionMember(member) { jobMessage = $0 }
                     try Task.checkCancellation()
-                    candidates = response.results
-                    if candidates.isEmpty {
-                        message = "No matching film was found. Try again later."
-                        restoreMemberFocus(member.id)
+                    if result.status == "candidates", result.results.count == 1, let candidate = result.results.first {
+                        let checked = try await api.resolveCollectionMember(member, candidateKey: candidate.contentKey) { jobMessage = $0 }
+                        try await handleResolved(checked, member: member)
                     } else {
-                        Task { @MainActor in
-                            await Task.yield()
-                            resetFocus(in: pickerFocus)
-                        }
+                        try await handleResolved(result, member: member)
                     }
                 }
             } catch is CancellationError {
@@ -476,27 +485,80 @@ struct CollectionWorldExperience: View {
         }
     }
 
+    private func presentCandidates(_ results: [MediaItem], fromProvider: Bool) {
+        providerCandidates = fromProvider
+        candidates = results
+        if results.isEmpty {
+            message = "No matching film was found. Try again later."
+            if let selectingMemberID { restoreMemberFocus(selectingMemberID) }
+        } else {
+            Task { @MainActor in
+                await Task.yield()
+                resetFocus(in: pickerFocus)
+            }
+        }
+    }
+
+    private func handleResolved(_ result: CollectionResolveResponse, member: MovieGroupMember) async throws {
+        try Task.checkCancellation()
+        switch result.status {
+        case "ready":
+            guard let contentKey = result.contentKey else { throw URLError(.cannotParseResponse) }
+            let loaded = try await api.loadTitle(contentKey, refresh: true)
+            await refresh()
+            try Task.checkCancellation()
+            opened = loaded
+        case "candidates":
+            presentCandidates(result.results, fromProvider: false)
+        case "not_found":
+            jobMessage = "Not in your library · searching provider"
+            let response = try await api.searchProvider(member.providerSearchQuery, expected: member) { jobMessage = $0 }
+            try Task.checkCancellation()
+            presentCandidates(response.results, fromProvider: true)
+            if response.results.isEmpty, let explanation = response.message { message = explanation }
+        default:
+            message = result.message ?? "Core could not confirm this film. It remains unlinked."
+            if let selectingMemberID { restoreMemberFocus(selectingMemberID) }
+        }
+    }
+
     private func importTitle(_ item: MediaItem) {
-        guard !busy else { return }
+        guard !busy, let member = expectedMember else { return }
+        let needsProviderImport = providerCandidates
         candidates = []
         busy = true
         progress = 0
+        jobMessage = needsProviderImport ? "Verifying provider film…" : "Verifying existing catalog record…"
         workTask?.cancel()
         workTask = Task {
             defer { busy = false }
             do {
-                let title = try await api.importProviderTitle(item.contentKey, expectedTitle: expectedTitle) { value, _, _ in
-                    progress = value
+                if needsProviderImport {
+                    let title = try await api.importProviderTitle(item.contentKey, expectedTitle: member.title, expectedYear: member.year, expectedTmdbID: member.tmdbID) { value, status, detail in
+                        progress = value
+                        jobMessage = detail ?? status
+                    }
+                    try Task.checkCancellation()
+                    await refresh()
+                    try Task.checkCancellation()
+                    // Collection index is the authority: do not open a mismatched result.
+                    if let linked = content.releasedMembers.first(where: { $0.tmdbID == member.tmdbID && $0.inDatabase }), let key = linked.contentKey {
+                        let confirmed = try await api.loadTitle(key, refresh: true)
+                        try Task.checkCancellation()
+                        api.promoteImportedTitle(title)
+                        opened = confirmed
+                    } else {
+                        message = "The film hasn't been verified against this collection yet."
+                    }
+                } else {
+                    let result = try await api.resolveCollectionMember(member, candidateKey: item.contentKey) { jobMessage = $0 }
+                    try await handleResolved(result, member: member)
                 }
-                try Task.checkCancellation()
-                api.promoteImportedTitle(title)
-                await refresh()
-                try Task.checkCancellation()
-                opened = title
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { message = error.localizedDescription }
             }
+            if opened == nil, let selectingMemberID { restoreMemberFocus(selectingMemberID) }
         }
     }
 
