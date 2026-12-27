@@ -172,7 +172,13 @@ struct OGTVRootView: View {
                 .ignoresSafeArea()
             }
             VStack(spacing: 0) {
+                // Keep the navigation chrome above content that extends into
+                // the safe area (animated backdrop and focused shelf cards).
                 homeBar
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                    .background(OGTVTheme.background)
+                    .zIndex(1)
                 ZStack {
                     switch selectedTab {
                     case DockSlot.movies:
