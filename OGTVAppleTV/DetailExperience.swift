@@ -894,11 +894,19 @@ struct DetailExperience: View {
                     play(key(target), episode: target)
                 }
             } else {
-                let loadedResume = try? await api.loadWatchProgress(content.contentKey)
-                let loadedCollection = try? await api.loadMovieCollection(content.contentKey)
-                let loadedGroups = try? await api.loadTitleGroups(content.contentKey, sort: "release")
-                var resolvedCollection = loadedCollection
-                var resolvedGroups = loadedGroups?.groups ?? []
+                let movieKey = content.contentKey
+                // Independent requests should not block one another. Publish
+                // the collection immediately instead of waiting for history
+                // and every related-group lookup to complete.
+                async let loadedResume = try? await api.loadWatchProgress(movieKey)
+                async let loadedCollection = try? await api.loadMovieCollection(movieKey)
+                async let loadedGroups = try? await api.loadTitleGroups(movieKey, sort: "release")
+                var resolvedCollection = await loadedCollection
+                try Task.checkCancellation()
+                collection = resolvedCollection
+                var resolvedGroups = await loadedGroups?.groups ?? []
+                try Task.checkCancellation()
+                titleGroups = resolvedGroups.filter { !$0.releasedMembers.isEmpty && $0.name != resolvedCollection?.collection?.name }
                 if resolvedCollection?.collection == nil && resolvedGroups.isEmpty {
                     // A duplicate library entry can lack the TMDB match held by its
                     // same-title, same-year counterpart. Use that match for links only.
@@ -909,8 +917,9 @@ struct DetailExperience: View {
                             $0.year == year && $0.title.caseInsensitiveCompare(content.title) == .orderedSame
                         }
                         for match in matches {
-                            let candidate = try? await api.loadMovieCollection(match.contentKey)
-                            let groups = try? await api.loadTitleGroups(match.contentKey, sort: "release")
+                            async let candidateRequest = try? await api.loadMovieCollection(match.contentKey)
+                            async let groupRequest = try? await api.loadTitleGroups(match.contentKey, sort: "release")
+                            let (candidate, groups) = await (candidateRequest, groupRequest)
                             if candidate?.collection != nil || !(groups?.groups.isEmpty ?? true) {
                                 resolvedCollection = candidate
                                 resolvedGroups = groups?.groups ?? []
@@ -920,7 +929,7 @@ struct DetailExperience: View {
                     }
                 }
                 try Task.checkCancellation()
-                resume = loadedResume
+                resume = await loadedResume
                 collection = resolvedCollection
                 titleGroups = resolvedGroups.filter { !$0.releasedMembers.isEmpty && $0.name != resolvedCollection?.collection?.name }
                 if autoplay { play(content.contentKey) }
