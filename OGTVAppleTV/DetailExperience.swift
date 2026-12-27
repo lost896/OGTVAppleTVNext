@@ -680,7 +680,7 @@ struct DetailExperience: View {
         VStack(alignment: .leading, spacing: 16) {
             SectionHeading(eyebrow: "CONNECTED STORIES", title: collection.collection?.name ?? "Collection")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 26) {
+                HStack(alignment: .top, spacing: 34) {
                     ForEach(collection.releasedMembers.sorted { $0.releaseDate < $1.releaseDate }) { member in
                         Button {
                             if let key = member.contentKey {
@@ -690,21 +690,22 @@ struct DetailExperience: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 10) {
-                                poster(member.poster, width: 155, height: 230)
+                                poster(member.poster, width: 205, height: 308)
                                 Text(member.title)
                                     .font(.system(size: 16, weight: .semibold))
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
                                 Text(releaseDate(member.releaseDate))
                                     .font(.system(size: 13))
                                     .foregroundStyle(OGTVTheme.textSecondary)
                             }
-                            .frame(width: 155, alignment: .leading)
+                            .frame(width: 205, alignment: .leading)
                         }
                         .buttonStyle(PosterFocusStyle(cornerRadius: 16))
                         .focusEffectDisabled()
                     }
                 }
-                .padding(.vertical, 16)
+                .padding(.vertical, 34)
             }
             .contentMargins(.horizontal, 28, for: .scrollContent)
             .padding(.horizontal, -28)
@@ -715,7 +716,7 @@ struct DetailExperience: View {
         VStack(alignment: .leading, spacing: 16) {
             SectionHeading(eyebrow: "CONNECTED STORIES", title: group.name)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 26) {
+                HStack(alignment: .top, spacing: 34) {
                     ForEach(group.releasedMembers) { member in
                         Button {
                             if let key = member.contentKey {
@@ -725,21 +726,22 @@ struct DetailExperience: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 10) {
-                                poster(member.poster, width: 155, height: 230)
+                                poster(member.poster, width: 205, height: 308)
                                 Text(member.title)
                                     .font(.system(size: 16, weight: .semibold))
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
                                 Text(releaseDate(member.releaseDate))
                                     .font(.system(size: 13))
                                     .foregroundStyle(OGTVTheme.textSecondary)
                             }
-                            .frame(width: 155, alignment: .leading)
+                            .frame(width: 205, alignment: .leading)
                         }
                         .buttonStyle(PosterFocusStyle(cornerRadius: 16))
                         .focusEffectDisabled()
                     }
                 }
-                .padding(.vertical, 16)
+                .padding(.vertical, 34)
             }
             .contentMargins(.horizontal, 28, for: .scrollContent)
             .padding(.horizontal, -28)
