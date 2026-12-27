@@ -27,6 +27,26 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertFalse(ViewingProgressPolicy.canResume(position: 0, duration: 100))
     }
 
+    func testSeriesResumePrefersMostRecentUnfinishedEpisodeOverSeasonOne() throws {
+        let parent = "tv:123"
+        let episodes = try JSONDecoder().decode([EpisodeRecord].self, from: Data("""
+        [{"episode_key":"tv:123:s1:e1","season":1,"episode":1},
+         {"episode_key":"tv:123:s3:e7","season":3,"episode":7},
+         {"episode_key":"tv:123:s2:e5","season":2,"episode":5},
+         {"episode_key":"tv:123:s4:e1","season":4,"episode":1,"playable":false}]
+        """.utf8))
+        let history = [
+            WatchHistoryEntry(contentKey: parent, episodeKey: "tv:123:s4:e1", positionSeconds: 20, durationSeconds: 100, completed: false),
+            WatchHistoryEntry(contentKey: parent, episodeKey: "tv:123:s1:e1", positionSeconds: 100, durationSeconds: 100, completed: true),
+            WatchHistoryEntry(contentKey: parent, episodeKey: "tv:123:s3:e7", positionSeconds: 50, durationSeconds: 100, completed: false),
+            WatchHistoryEntry(contentKey: parent, episodeKey: "tv:123:s2:e5", positionSeconds: 60, durationSeconds: 100, completed: false)
+        ]
+        XCTAssertEqual(SeriesResumePolicy.latestUnfinished(in: history, episodes: episodes, parentKey: parent)?.id, "tv:123:s3:e7")
+        XCTAssertNil(SeriesResumePolicy.latestUnfinished(in: Array(history.prefix(2)), episodes: episodes, parentKey: parent))
+        XCTAssertNil(SeriesResumePolicy.latestUnfinished(in: history, episodes: episodes, parentKey: "tv:999"))
+        XCTAssertEqual(SeriesResumePolicy.episode(for: history[2], in: episodes, parentKey: parent)?.episode, 7)
+    }
+
     func testEnglishOnlyTrackSelection() {
         XCTAssertTrue(PlaybackSubtitle(url: "track", label: "English", language: nil).isEnglish)
         XCTAssertTrue(PlaybackSubtitle(url: "track", label: "", language: "en-US").isEnglish)

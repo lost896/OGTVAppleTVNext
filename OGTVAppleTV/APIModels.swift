@@ -181,6 +181,24 @@ struct WatchHistoryEntry: Decodable {
     }
 }
 
+/// History is returned newest-first by Core. Only exact, playable episode
+/// identities with genuinely unfinished progress are eligible for resume.
+enum SeriesResumePolicy {
+    static func episode(for entry: WatchHistoryEntry, in episodes: [EpisodeRecord], parentKey: String) -> EpisodeRecord? {
+        guard entry.contentKey == parentKey, let episodeKey = entry.episodeKey else { return nil }
+        return episodes.first { ep in
+            ep.isPlaybackAvailable && (ep.episodeKey ?? "\(parentKey):s\(ep.season):e\(ep.episode)") == episodeKey
+        }
+    }
+
+    static func latestUnfinished(in history: [WatchHistoryEntry], episodes: [EpisodeRecord], parentKey: String) -> EpisodeRecord? {
+        for entry in history where !entry.completed && ViewingProgressPolicy.canResume(position: entry.positionSeconds, duration: entry.durationSeconds) {
+            if let ep = episode(for: entry, in: episodes, parentKey: parentKey) { return ep }
+        }
+        return nil
+    }
+}
+
 struct HomeResponse: Decodable {
     let lastRefreshAt: Int?
     let sections: [String: [MediaItem]]

@@ -36,6 +36,8 @@ struct DetailExperience: View {
     @State private var submittingReport = false
     @State private var refreshingReportedTitle = false
     @State private var resume: WatchProgress?
+    @State private var seriesResumeEpisode: EpisodeRecord?
+    @State private var seriesResumePosition: Double?
     @State private var pendingNext: EpisodeRecord?
     @State private var nextCountdown = 5
     @State private var seasonTargetEpisode: String?
@@ -63,7 +65,7 @@ struct DetailExperience: View {
     }
 
     private var currentSeriesEpisode: EpisodeRecord? {
-        episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable }
+        seriesResumeEpisode ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable }
             ?? episodes.first { $0.season > 0 && $0.isPlaybackAvailable }
             ?? episodes.first { $0.isPlaybackAvailable }
     }
@@ -408,7 +410,7 @@ struct DetailExperience: View {
                     if let episode = currentSeriesEpisode {
                         Button {
                             season = episode.season
-                            play(key(episode), episode: episode)
+                            play(key(episode), episode: episode, resumePosition: seriesResumeEpisode?.id == episode.id ? seriesResumePosition : nil)
                         } label: {
                             Label(seriesActionTitle(episode), systemImage: "play.fill")
                         }
@@ -428,7 +430,7 @@ struct DetailExperience: View {
                                 season = episode.season
                                 play(key(episode), episode: episode)
                             }
-                        } label: { Label("Random episode", systemImage: "shuffle") }
+                        } label: { Label(seriesResumeEpisode == nil ? "Random episode" : "Another random episode", systemImage: "shuffle") }
                         .buttonStyle(OGTVFocusStyle())
                         .focusEffectDisabled()
                     }
@@ -533,6 +535,7 @@ struct DetailExperience: View {
 
     private func seriesActionTitle(_ ep: EpisodeRecord) -> String {
         let label = "S\(ep.season) E\(ep.episode)"
+        if seriesResumeEpisode?.id == ep.id { return "Resume \(label)" }
         if watched.contains(ep.id) { return "Replay \(label)" }
         if let progress = ep.progressPercent, progress > 0 { return "Continue \(label)" }
         return "Start \(label)"
@@ -916,8 +919,13 @@ struct DetailExperience: View {
             detail = loaded
             if content.kind == "tv" {
                 var nextWatched = Set(episodes.filter { $0.watched || ($0.progressPercent ?? 0) >= 90 }.map(\.id))
-                if let history = try? await api.loadWatchHistory(for: content.contentKey) {
+                let history = try? await api.loadWatchHistory(for: content.contentKey)
+                if let history {
                     try Task.checkCancellation()
+                    seriesResumeEpisode = SeriesResumePolicy.latestUnfinished(in: history, episodes: episodes, parentKey: content.contentKey)
+                    seriesResumePosition = seriesResumeEpisode.flatMap { ep in
+                        history.first { $0.episodeKey == key(ep) && !$0.completed && ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) }?.positionSeconds
+                    }
                     for entry in history where entry.completed || (entry.durationSeconds > 0 && entry.positionSeconds / entry.durationSeconds >= 0.9) {
                         let parts = entry.episodeKey?.split(separator: ":") ?? []
                         if parts.count >= 2,
@@ -928,6 +936,7 @@ struct DetailExperience: View {
                         }
                     }
                 }
+                if let partial = seriesResumeEpisode { nextWatched.remove(partial.id) }
                 watched = nextWatched
                 var target: EpisodeRecord?
                 if autoplay, let entry = resumeEntry,
@@ -938,15 +947,24 @@ struct DetailExperience: View {
                         ? episodes.dropFirst(current + 1).first(where: \.isPlaybackAvailable)
                         : episodes[current]
                 }
+                // Journal cards other than the global latest entry also need
+                // their own latest episode, not the series' first unwatched row.
+                if autoplay, target == nil, let latest = history?.first,
+                   let current = SeriesResumePolicy.episode(for: latest, in: episodes, parentKey: content.contentKey),
+                   let index = episodes.firstIndex(where: { $0.id == current.id }) {
+                    target = latest.completed || (latest.durationSeconds > 0 && latest.positionSeconds >= latest.durationSeconds * 0.9)
+                        ? episodes.dropFirst(index + 1).first(where: \.isPlaybackAvailable)
+                        : current
+                }
                 if target?.isPlaybackAvailable == false { target = nil }
-                target = target ?? episodes.first { $0.season > 0 && !watched.contains($0.id) && $0.isPlaybackAvailable } ?? episodes.first
+                target = target ?? currentSeriesEpisode ?? episodes.first
                 season = target?.season ?? 1
                 if !showingSeasonEpisodes {
                     focused = currentSeriesEpisode == nil ? "season-poster-\(season)" : "series-primary"
                 }
                 try Task.checkCancellation()
                 if autoplay, let target, target.isPlaybackAvailable {
-                    play(key(target), episode: target)
+                    play(key(target), episode: target, resumePosition: seriesResumeEpisode?.id == target.id ? seriesResumePosition : nil)
                 }
             } else {
                 let movieKey = content.contentKey
@@ -1044,8 +1062,18 @@ struct DetailExperience: View {
         guard let current = player else { return }
         let position = current.currentTime().seconds
         let duration = reliablePlaybackDuration(for: current)
-        if let activeEpisode, duration > 0, position / duration >= 0.9 {
-            watched.insert(activeEpisode.id)
+        if let activeEpisode, duration > 0 {
+            if position / duration >= 0.9 {
+                watched.insert(activeEpisode.id)
+                if seriesResumeEpisode?.id == activeEpisode.id {
+                    seriesResumeEpisode = nil
+                    seriesResumePosition = nil
+                }
+            } else if ViewingProgressPolicy.canResume(position: position, duration: duration) {
+                watched.remove(activeEpisode.id)
+                seriesResumeEpisode = activeEpisode
+                seriesResumePosition = position
+            }
         }
         let savedKey = playbackKey
         let profileID = api.activeProfile?.id
@@ -1159,6 +1187,10 @@ struct DetailExperience: View {
         do {
             try await api.setWatched(key(ep), watched: value)
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                if seriesResumeEpisode?.id == ep.id {
+                    seriesResumeEpisode = nil
+                    seriesResumePosition = nil
+                }
                 if value {
                     watched.insert(ep.id)
                     expanded.remove(ep.id)
