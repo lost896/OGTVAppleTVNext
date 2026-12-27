@@ -28,6 +28,10 @@ final class APIClient: ObservableObject {
     @Published private(set) var loadingMoreCatalogKinds = Set<String>()
     @Published private(set) var catalogFilters: [String: CatalogQuery] = [:]
     @Published private(set) var catalogGenres: [String: [String]] = [:]
+    @Published private(set) var profiles: [OGTVProfile] = []
+    @Published private(set) var activeProfile: OGTVProfile?
+    @Published private(set) var profilesLoading = false
+    @Published private(set) var profilesError: String?
     private var baseURL = URL(string: "http://192.168.0.11:47832")!
     private let serviceDiscovery = OGTVServiceDiscovery()
     private var catalogByKey: [String: MediaItem] = [:]
@@ -42,15 +46,51 @@ final class APIClient: ObservableObject {
     private var catalogFilterSequence = 0
     private var catalogTotals: [String: Int] = [:]
     private var exhaustedCatalogKinds = Set<String>()
-    private var pendingWatchProgress: [String: WatchProgress] = [:]
-    private var watchSaveInFlight = Set<String>()
+    private struct WatchSaveKey: Hashable {
+        let profileID: String?
+        let contentKey: String
+    }
+
+    private struct ProfileHistoryResult {
+        let items: [MediaItem]
+        let latest: MediaItem?
+        let resume: MediaItem?
+        static let empty = ProfileHistoryResult(items: [], latest: nil, resume: nil)
+    }
+
+    private var pendingWatchProgress: [WatchSaveKey: WatchProgress] = [:]
+    private var watchSaveInFlight = Set<WatchSaveKey>()
+    private var profileGeneration = 0
     private let requestTimeout: TimeInterval = 15
-    private let hiddenHistoryKey = "hiddenPreviouslyWatchedContentKeys"
+    private let legacyHiddenHistoryKey = "hiddenPreviouslyWatchedContentKeys"
+    private let hiddenHistoryMigrationKey = "ogtv.hiddenHistory.migrated.v2"
+    private let cachedProfilesKey = "ogtv.profiles.cache.v1"
+    private let selectedProfileKey = "ogtv.profile.current.v1"
     private let recoverableConnectionCodes: Set<Int> = [
         NSURLErrorCannotConnectToHost,
         NSURLErrorNetworkConnectionLost,
         NSURLErrorNotConnectedToInternet
     ]
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: cachedProfilesKey),
+           let cached = try? JSONDecoder().decode([OGTVProfile].self, from: data) {
+            profiles = cached
+        }
+        if let selectedID = defaults.string(forKey: selectedProfileKey),
+           let match = profiles.first(where: { $0.id == selectedID }) {
+            activeProfile = match
+        }
+    }
+
+    private func profileRequest(url: URL, profileID: String?) -> URLRequest {
+        var request = URLRequest(url: url)
+        if let profileID, !profileID.isEmpty {
+            request.setValue(profileID, forHTTPHeaderField: "X-OGTV-Profile")
+        }
+        return request
+    }
 
     private func endpoint(_ components: String...) -> URL {
         components.reduce(baseURL) { url, component in
@@ -62,6 +102,76 @@ final class APIClient: ObservableObject {
         guard let host = baseURL.host, !host.isEmpty else { return baseURL.absoluteString }
         if let port = baseURL.port { return "\(host):\(port)" }
         return host
+    }
+
+    func loadProfiles(refreshHistory: Bool = true) async {
+        guard !profilesLoading else { return }
+        profilesLoading = true
+        profilesError = nil
+        defer { profilesLoading = false }
+        do {
+            var request = URLRequest(url: endpoint("api", "profiles"))
+            request.timeoutInterval = requestTimeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await perform(request)
+            try validate(response, data: data, url: request.url!)
+            let decoded = try JSONDecoder().decode(ProfilesResponse.self, from: data).profiles
+            var seen = Set<String>()
+            let cleaned = decoded.compactMap { profile -> OGTVProfile? in
+                let id = profile.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, seen.insert(id).inserted else { return nil }
+                return OGTVProfile(id: id, name: name.isEmpty ? id : name)
+            }
+            profiles = cleaned
+            persistProfiles()
+            guard !cleaned.isEmpty else {
+                applyActiveProfile(nil, reloadHistory: refreshHistory && home != nil)
+                return
+            }
+            let preferredID = activeProfile?.id ?? UserDefaults.standard.string(forKey: selectedProfileKey)
+            let chosen = cleaned.first { $0.id == preferredID } ?? cleaned[0]
+            applyActiveProfile(chosen, reloadHistory: refreshHistory && home != nil)
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
+        } catch {
+            profilesError = error.localizedDescription
+        }
+    }
+
+    func selectProfile(_ profile: OGTVProfile) {
+        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[index] = profile
+            persistProfiles()
+        }
+        applyActiveProfile(profile, reloadHistory: true)
+    }
+
+    private func applyActiveProfile(_ profile: OGTVProfile?, reloadHistory: Bool) {
+        let changed = activeProfile?.id != profile?.id
+        activeProfile = profile
+        persistActiveProfile()
+        guard changed else { return }
+        profileGeneration += 1
+        previouslyWatchedItems = []
+        latestWatchEntry = nil
+        resumeWatchingItem = nil
+        if reloadHistory, home != nil {
+            Task { await refreshProfileHistory() }
+        }
+    }
+
+    private func persistProfiles() {
+        guard let data = try? JSONEncoder().encode(profiles) else { return }
+        UserDefaults.standard.set(data, forKey: cachedProfilesKey)
+    }
+
+    private func persistActiveProfile() {
+        if let id = activeProfile?.id, !id.isEmpty {
+            UserDefaults.standard.set(id, forKey: selectedProfileKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: selectedProfileKey)
+        }
     }
 
     func catalogFilter(kind: String) -> CatalogQuery {
@@ -95,6 +205,7 @@ final class APIClient: ObservableObject {
             if let discoveredURL = await serviceDiscovery.discover() {
                 baseURL = discoveredURL
             }
+            async let profilesLoad: Void = loadProfiles(refreshHistory: false)
             var request = URLRequest(url: endpoint("api", "home"))
             request.timeoutInterval = requestTimeout
             request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -110,12 +221,23 @@ final class APIClient: ObservableObject {
                 ?? DatabaseTotals(movies: movieCatalog.total, tvShows: tvCatalog.total)
             catalogByKey = Dictionary(uniqueKeysWithValues: databaseCards.map { ($0.contentKey, $0) })
             let hydrated = try await hydrateHome(snapshot)
+            let historyGeneration = profileGeneration
+            let historyProfileID = activeProfile?.id
+            let history = await fetchPreviouslyWatched(profileID: historyProfileID)
             movieItems = movieCatalog.items
             tvItems = tvCatalog.items
             recommendationItems = hydrated.sections["recommendation"] ?? []
             episodeItems = hydrated.sections["episode"] ?? []
-            previouslyWatchedItems = await fetchPreviouslyWatched()
+            if profileGeneration == historyGeneration, activeProfile?.id == historyProfileID {
+                previouslyWatchedItems = history.items
+                latestWatchEntry = history.latest
+                resumeWatchingItem = history.resume
+            }
             home = hydrated
+            await profilesLoad
+            if profileGeneration != historyGeneration || activeProfile?.id != historyProfileID {
+                await refreshProfileHistory()
+            }
             await loadDiscoverySnapshots()
         } catch { self.error = error.localizedDescription }
     }
@@ -126,6 +248,8 @@ final class APIClient: ObservableObject {
         guard !loading, !refreshingLibrary else { return }
         refreshingLibrary = true
         defer { refreshingLibrary = false }
+        let historyGeneration = profileGeneration
+        let historyProfileID = activeProfile?.id
         do {
             async let movies = fetchCatalog(kind: "movie")
             async let shows = fetchCatalog(kind: "tv")
@@ -137,7 +261,11 @@ final class APIClient: ObservableObject {
             catalogByKey = Dictionary(uniqueKeysWithValues: cards.map { ($0.contentKey, $0) })
             databaseTotals = (try? await fetchDatabaseTotals())
                 ?? DatabaseTotals(movies: movieCatalog.total, tvShows: showCatalog.total)
-            previouslyWatchedItems = await fetchPreviouslyWatched()
+            let history = await fetchPreviouslyWatched(profileID: historyProfileID)
+            guard profileGeneration == historyGeneration, activeProfile?.id == historyProfileID else { return }
+            previouslyWatchedItems = history.items
+            latestWatchEntry = history.latest
+            resumeWatchingItem = history.resume
         } catch {
             // A periodic failure must not erase or replace the visible library.
         }
@@ -145,9 +273,9 @@ final class APIClient: ObservableObject {
 
     /// Converts episode history into parent-series cards while retaining
     /// movie cards and the server's most-recently-played ordering.
-    private func fetchPreviouslyWatched() async -> [MediaItem] {
+    private func fetchPreviouslyWatched(profileID: String?) async -> ProfileHistoryResult {
         do {
-            var request = URLRequest(url: endpoint("api", "history", "titles"))
+            var request = profileRequest(url: endpoint("api", "history", "titles"), profileID: profileID)
             request.timeoutInterval = requestTimeout
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await perform(request)
@@ -157,7 +285,7 @@ final class APIClient: ObservableObject {
             var titles: [MediaItem] = []
             var firstResumeEntry: MediaItem?
             var firstResumeTitle: MediaItem?
-            let hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+            let hidden = hiddenHistory(for: profileID)
             for entry in history {
                 let titleKey = entry.parentContentKey ?? entry.contentKey
                 guard entry.historyCompleted || entry.positionSeconds > 0 else { continue }
@@ -184,24 +312,51 @@ final class APIClient: ObservableObject {
                 }
                 if titles.count == 12 { break }
             }
-            latestWatchEntry = firstResumeEntry
-            resumeWatchingItem = firstResumeTitle
-            return titles
+            return ProfileHistoryResult(items: titles, latest: firstResumeEntry, resume: firstResumeTitle)
         } catch {
             // History is optional and must not block the main home snapshot.
-            latestWatchEntry = nil
-            resumeWatchingItem = nil
-            return []
+            return .empty
         }
+    }
+
+    private func refreshProfileHistory() async {
+        let generation = profileGeneration
+        let profileID = activeProfile?.id
+        let history = await fetchPreviouslyWatched(profileID: profileID)
+        guard generation == profileGeneration, activeProfile?.id == profileID else { return }
+        previouslyWatchedItems = history.items
+        latestWatchEntry = history.latest
+        resumeWatchingItem = history.resume
+    }
+
+    private func hiddenHistoryKey(for profileID: String?) -> String {
+        guard let profileID, !profileID.isEmpty else { return legacyHiddenHistoryKey }
+        return "\(legacyHiddenHistoryKey).\(profileID)"
+    }
+
+    private func hiddenHistory(for profileID: String?) -> Set<String> {
+        let key = hiddenHistoryKey(for: profileID)
+        if let stored = UserDefaults.standard.stringArray(forKey: key) { return Set(stored) }
+        guard profileID != nil, !UserDefaults.standard.bool(forKey: hiddenHistoryMigrationKey),
+              let legacy = UserDefaults.standard.stringArray(forKey: legacyHiddenHistoryKey) else { return [] }
+        let migrated = Set(legacy)
+        UserDefaults.standard.set(Array(migrated).sorted(), forKey: key)
+        UserDefaults.standard.set(true, forKey: hiddenHistoryMigrationKey)
+        return migrated
+    }
+
+    private func saveHiddenHistory(_ hidden: Set<String>, profileID: String?) {
+        UserDefaults.standard.set(Array(hidden).sorted(), forKey: hiddenHistoryKey(for: profileID))
     }
 
     func hidePreviouslyWatched(_ item: MediaItem) {
         let titleKey = item.parentContentKey ?? item.contentKey
-        var hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+        let profileID = activeProfile?.id
+        var hidden = hiddenHistory(for: profileID)
         hidden.insert(titleKey)
-        UserDefaults.standard.set(Array(hidden).sorted(), forKey: hiddenHistoryKey)
+        saveHiddenHistory(hidden, profileID: profileID)
         previouslyWatchedItems.removeAll { ($0.parentContentKey ?? $0.contentKey) == titleKey }
-        Task { previouslyWatchedItems = await fetchPreviouslyWatched() }
+        Task { await refreshProfileHistory() }
     }
 
     func loadRecommendationSnapshot(_ feed: String) async {
@@ -740,7 +895,8 @@ final class APIClient: ObservableObject {
     }
 
     func loadWatchProgress(_ contentKey: String) async throws -> WatchProgress? {
-        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+        let profileID = activeProfile?.id
+        var request = profileRequest(url: endpoint("api", "watch-progress", contentKey), profileID: profileID)
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await perform(request)
@@ -750,7 +906,8 @@ final class APIClient: ObservableObject {
     }
 
     func loadWatchHistory(for parentContentKey: String) async throws -> [WatchHistoryEntry] {
-        var request = URLRequest(url: endpoint("api", "history"))
+        let profileID = activeProfile?.id
+        var request = profileRequest(url: endpoint("api", "history"), profileID: profileID)
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await perform(request)
@@ -759,9 +916,10 @@ final class APIClient: ObservableObject {
             .filter { $0.contentKey == parentContentKey }
     }
 
-    func saveWatchProgress(_ contentKey: String, position: Double, duration: Double) async {
+    func saveWatchProgress(_ contentKey: String, position: Double, duration: Double, profileID: String?) async {
         guard position.isFinite, duration.isFinite, duration > 0 else { return }
-        pendingWatchProgress[contentKey] = WatchProgress(
+        let key = WatchSaveKey(profileID: profileID, contentKey: contentKey)
+        pendingWatchProgress[key] = WatchProgress(
             positionSeconds: max(0, position),
             durationSeconds: max(0, duration)
         )
@@ -769,20 +927,20 @@ final class APIClient: ObservableObject {
         // Only one writer may update a title at once. Periodic checkpoints can
         // otherwise finish out of order and let an older position overwrite the
         // final checkpoint made when the player closes.
-        guard watchSaveInFlight.insert(contentKey).inserted else { return }
-        defer { watchSaveInFlight.remove(contentKey) }
+        guard watchSaveInFlight.insert(key).inserted else { return }
+        defer { watchSaveInFlight.remove(key) }
 
         var saved = false
-        while let progress = pendingWatchProgress.removeValue(forKey: contentKey) {
+        while let progress = pendingWatchProgress.removeValue(forKey: key) {
             do {
-                try await postWatchProgress(contentKey, progress: progress)
+                try await postWatchProgress(contentKey, progress: progress, profileID: profileID)
                 saved = true
                 feedMessage = nil
             } catch {
                 // Keep the newest unsaved checkpoint. The next periodic, pause,
                 // close, or background save will retry it automatically.
-                if pendingWatchProgress[contentKey] == nil {
-                    pendingWatchProgress[contentKey] = progress
+                if pendingWatchProgress[key] == nil {
+                    pendingWatchProgress[key] = progress
                 }
                 feedMessage = "WATCH HISTORY SAVE FAILED: \(error.localizedDescription)"
                 break
@@ -790,12 +948,14 @@ final class APIClient: ObservableObject {
         }
 
         guard saved else { return }
-        restoreHistoryVisibility(for: contentKey)
-        previouslyWatchedItems = await fetchPreviouslyWatched()
+        restoreHistoryVisibility(for: contentKey, profileID: profileID)
+        if activeProfile?.id == profileID {
+            await refreshProfileHistory()
+        }
     }
 
-    private func postWatchProgress(_ contentKey: String, progress: WatchProgress) async throws {
-        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+    private func postWatchProgress(_ contentKey: String, progress: WatchProgress, profileID: String?) async throws {
+        var request = profileRequest(url: endpoint("api", "watch-progress", contentKey), profileID: profileID)
         request.httpMethod = "POST"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -804,7 +964,7 @@ final class APIClient: ObservableObject {
         try validate(response, data: data, url: request.url!)
     }
 
-    private func restoreHistoryVisibility(for contentKey: String) {
+    private func restoreHistoryVisibility(for contentKey: String, profileID: String?) {
         let parts = contentKey.split(separator: ":", omittingEmptySubsequences: false)
         let parentKey: String
         if parts.count >= 2, parts.first == "tv" {
@@ -812,14 +972,15 @@ final class APIClient: ObservableObject {
         } else {
             parentKey = contentKey
         }
-        var hidden = Set(UserDefaults.standard.stringArray(forKey: hiddenHistoryKey) ?? [])
+        var hidden = hiddenHistory(for: profileID)
         if hidden.remove(parentKey) != nil {
-            UserDefaults.standard.set(Array(hidden).sorted(), forKey: hiddenHistoryKey)
+            saveHiddenHistory(hidden, profileID: profileID)
         }
     }
 
     func setWatched(_ contentKey: String, watched: Bool) async throws {
-        var request = URLRequest(url: endpoint("api", "watch-progress", contentKey))
+        let profileID = activeProfile?.id
+        var request = profileRequest(url: endpoint("api", "watch-progress", contentKey), profileID: profileID)
         request.httpMethod = "POST"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -831,10 +992,14 @@ final class APIClient: ObservableObject {
         )
         let (data, response) = try await perform(request)
         try validate(response, data: data, url: request.url!)
+        if activeProfile?.id == profileID {
+            await refreshProfileHistory()
+        }
     }
 
-    func reportMaintenanceIssue(_ contentKey: String, issue: String) async {
-        guard ["playback", "subtitle", "artwork", "metadata"].contains(issue) else { return }
+    @discardableResult
+    func reportMaintenanceIssue(_ contentKey: String, issue: String) async -> String {
+        guard ["playback", "subtitle", "artwork", "metadata", "wrong_title"].contains(issue) else { return "" }
         do {
             var request = URLRequest(url: endpoint("api", "maintenance", "report"))
             request.httpMethod = "POST"
@@ -846,9 +1011,18 @@ final class APIClient: ObservableObject {
             ])
             let (data, response) = try await perform(request)
             try validate(response, data: data, url: request.url!)
-            feedMessage = "\(issue.uppercased()) REPORT SENT TO CATALOG MAINTAINER"
+            let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let serverMessage = ((payload?["message"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = serverMessage.isEmpty
+                ? "\(issue.uppercased()) REPORT SENT TO CATALOG MAINTAINER"
+                : serverMessage
+            feedMessage = message
+            return message
         } catch {
-            feedMessage = "COULD NOT REPORT \(issue.uppercased()): \(error.localizedDescription)"
+            let message = "COULD NOT REPORT \(issue.uppercased()): \(error.localizedDescription)"
+            feedMessage = message
+            return message
         }
     }
 

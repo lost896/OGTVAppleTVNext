@@ -35,4 +35,23 @@ final class WatchlistModelTests: XCTestCase {
         XCTAssertEqual(item.trailerURL, "https://example.com/trailer.m3u8")
         XCTAssertTrue(item.playable)
     }
+
+    func testProfilesResponseDecodesServerShape() throws {
+        let json = """
+        {
+          "count": 2,
+          "profiles": [
+            {"id": "chris", "name": "Chris"},
+            {"id": "dad", "name": "Dad"}
+          ],
+          "results": [
+            {"id": "chris", "name": "Chris"},
+            {"id": "dad", "name": "Dad"}
+          ]
+        }
+        """
+        let response = try JSONDecoder().decode(ProfilesResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.profiles.map(\.id), ["chris", "dad"])
+        XCTAssertEqual(response.profiles.map(\.name), ["Chris", "Dad"])
+    }
 }

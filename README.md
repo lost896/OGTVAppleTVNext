@@ -14,9 +14,10 @@ A rebuilt tvOS experience for the OGTV unified API/resolver. Version 2.0 keeps t
 - **Home**: auto-rotating featured hero with progress, My List toggle and pager; Continue Watching cards with progress and a remove action; Top 10 ranked Popular shelf; wide theater cards; episode cards; and a My List shelf.
 - **Detail**: animated artwork background with a tappable movie gallery, genre line, My List and Trailer actions, a series Continue action, per-episode progress bars and an Up Next card with countdown or manual start.
 - **My List**: a device-local shelf persisted in `UserDefaults`. Saving a title stores a compact snapshot so the shelf opens before the server answers.
+- **Profiles**: local OGTV profiles can be switched from the Home header or Settings. Watch progress, continue watching, history, My List and search recents stay separate for each profile.
 - **Catalog**: visible sort and genre chips (Default, Top rated, 7+, 8+ and the most common genres) in addition to the remote hold-to-filter menu, with pagination, loading and empty states.
-- **Search**: native tvOS typing, recent searches, popular suggestions, library results, provider discovery and import progress.
-- **Settings**: playback and next-episode countdown (3/5/8 seconds), subtitle defaults and size (Standard, Large, Huge), GPU level, background drift, featured rotation and backdrop pace, cache and My List cleanup, plus library and server diagnostics.
+- **Search**: a full-screen native tvOS search with larger artwork cards, recent searches, popular suggestions, library results, provider discovery and import progress.
+- **Settings**: profile switching, playback and next-episode countdown (3/5/8 seconds), subtitle defaults and size (Standard, Large, Huge), GPU level, background drift, featured rotation and backdrop pace, cache and My List cleanup, plus library and server diagnostics.
 
 ## Playback
 

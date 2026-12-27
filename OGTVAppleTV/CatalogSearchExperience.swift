@@ -303,7 +303,8 @@ struct SearchExperience: View {
                     SectionHeading(
                         eyebrow: "FIND SOMETHING",
                         title: "Search OGTV",
-                        trailing: !trimmedQuery.isEmpty && !results.isEmpty ? "\(results.count) MATCHES" : nil
+                        trailing: !trimmedQuery.isEmpty && !results.isEmpty ? "\(results.count) MATCHES" : nil,
+                        titleSize: 46
                     )
 
                     if trimmedQuery.isEmpty {
@@ -311,11 +312,11 @@ struct SearchExperience: View {
                     } else {
                         resultsBody
                     }
-                    Spacer(minLength: 160)
+                    Spacer(minLength: 180)
                 }
-                .padding(.horizontal, 70)
-                .padding(.top, 36)
-                .padding(.bottom, 40)
+                .padding(.horizontal, 80)
+                .padding(.top, 42)
+                .padding(.bottom, 56)
             }
         }
         .task(id: query) {
@@ -331,38 +332,38 @@ struct SearchExperience: View {
         .onDisappear { importTask?.cancel() }
         .overlay {
             if let importing {
-                VStack(spacing: 18) {
-                    CinemaOrb(size: 66)
+                VStack(spacing: 20) {
+                    CinemaOrb(size: 84)
                     Text("Adding \(importing)")
-                        .font(.system(size: 28, weight: .semibold, design: .serif))
+                        .font(.system(size: 34, weight: .semibold, design: .serif))
                         .multilineTextAlignment(.center)
-                    CinemaProgressBar(value: importPercent / 100, height: 7, tint: OGTVTheme.accent)
-                        .frame(width: 450)
+                    CinemaProgressBar(value: importPercent / 100, height: 8, tint: OGTVTheme.accent)
+                        .frame(width: 540)
                     Text(importPercent > 0 ? "\(Int(importPercent))% · building your title" : "Finding the provider match")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(OGTVTheme.textSecondary)
                 }
-                .padding(40)
-                .ogtvGlass(cornerRadius: 30)
+                .padding(46)
+                .ogtvGlass(cornerRadius: 32)
             }
         }
     }
 
     private var landing: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            HStack(spacing: 24) {
-                CinemaOrb(size: 74)
-                VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 30) {
+            HStack(spacing: 28) {
+                CinemaOrb(size: 94)
+                VStack(alignment: .leading, spacing: 10) {
                     Text("Search your library")
-                        .font(.system(size: 30, weight: .semibold, design: .serif))
+                        .font(.system(size: 38, weight: .semibold, design: .serif))
                     Text("Type a film or series title above. Pick a suggestion below to jump straight in.")
-                        .font(.system(size: 18))
+                        .font(.system(size: 22))
                         .foregroundStyle(OGTVTheme.textSecondary)
                 }
             }
-            .padding(26)
+            .padding(32)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .ogtvGlass(cornerRadius: 28)
+            .ogtvGlass(cornerRadius: 30)
 
             if !queryModel.recents.isEmpty {
                 suggestionRow(title: "RECENT SEARCHES", values: queryModel.recents)
@@ -375,20 +376,24 @@ struct SearchExperience: View {
     }
 
     private func suggestionRow(title: String, values: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.system(size: 13, weight: .black))
-                .tracking(2.2)
+                .font(.system(size: 15, weight: .black))
+                .tracking(2.4)
                 .foregroundStyle(OGTVTheme.accent)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     ForEach(values, id: \.self) { value in
-                        Button(value) { queryModel.choose(value) }
-                            .buttonStyle(CinemaChipStyle())
-                            .focusEffectDisabled()
+                        Button { queryModel.choose(value) } label: {
+                            Text(value)
+                                .font(.system(size: 20, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(CinemaChipStyle())
+                        .focusEffectDisabled()
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
             }
         }
     }
@@ -396,35 +401,35 @@ struct SearchExperience: View {
     @ViewBuilder
     private var resultsBody: some View {
         if searching {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 ProgressView().tint(OGTVTheme.accent)
                 Text("Searching your library…")
-                    .font(.system(size: 18))
+                    .font(.system(size: 21))
                     .foregroundStyle(OGTVTheme.textSecondary)
             }
         }
         if let message {
             Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(OGTVTheme.warning)
         }
         if !results.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 28)], spacing: 38) {
                 ForEach(results) { item in
-                    HomeCard(item: item, open: { openResult(item) })
+                    HomeCard(item: item, open: { openResult(item) }, posterWidth: 250)
                 }
             }
         } else if !searching, message == nil {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("No titles in your library match “\(trimmedQuery)”.")
-                    .font(.system(size: 22, weight: .semibold, design: .serif))
+                    .font(.system(size: 28, weight: .semibold, design: .serif))
                 Text("Search beyond your library to discover and add a new story.")
-                    .font(.system(size: 18))
+                    .font(.system(size: 21))
                     .foregroundStyle(OGTVTheme.textSecondary)
             }
-            .padding(24)
+            .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .ogtvGlass(cornerRadius: 24)
+            .ogtvGlass(cornerRadius: 28)
         }
 
         Button {
@@ -434,6 +439,7 @@ struct SearchExperience: View {
                 providerResults.isEmpty ? "Search beyond your library" : "Search again beyond your library",
                 systemImage: "sparkles"
             )
+            .font(.system(size: 21, weight: .bold))
         }
         .buttonStyle(OGTVFocusStyle(prominent: results.isEmpty))
         .focusEffectDisabled()
@@ -443,11 +449,12 @@ struct SearchExperience: View {
             SectionHeading(
                 eyebrow: "DISCOVER MORE",
                 title: "Add a new story",
-                trailing: "\(providerResults.count) RESULTS"
+                trailing: "\(providerResults.count) RESULTS",
+                titleSize: 42
             )
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 26)], spacing: 34) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 28)], spacing: 38) {
                 ForEach(providerResults) { item in
-                    HomeCard(item: item, open: { importTitle(item) })
+                    HomeCard(item: item, open: { importTitle(item) }, posterWidth: 250)
                 }
             }
         }
@@ -536,11 +543,29 @@ struct SearchExperience: View {
 final class SearchQueryModel: ObservableObject {
     @Published var text = ""
     @Published private(set) var recents: [String]
-    private let recentsKey = "ogtv.search.recents.v1"
+    private let recentsKey: String
     var setSearchText: ((String) -> Void)?
+    private static let migrationKey = "ogtv.search.recents.migrated.v2"
 
-    init() {
-        recents = Array((UserDefaults.standard.stringArray(forKey: "ogtv.search.recents.v1") ?? []).prefix(8))
+    init(profileID: String? = nil) {
+        let key = Self.recentsKey(profileID: profileID)
+        recentsKey = key
+        let defaults = UserDefaults.standard
+        if let stored = defaults.stringArray(forKey: key) {
+            recents = Array(stored.prefix(8))
+        } else if profileID != nil, !defaults.bool(forKey: Self.migrationKey),
+                  let legacy = defaults.stringArray(forKey: "ogtv.search.recents.v1") {
+            recents = Array(legacy.prefix(8))
+            defaults.set(recents, forKey: key)
+            defaults.set(true, forKey: Self.migrationKey)
+        } else {
+            recents = []
+        }
+    }
+
+    private static func recentsKey(profileID: String?) -> String {
+        guard let profileID, !profileID.isEmpty else { return "ogtv.search.recents.v1" }
+        return "ogtv.search.recents.v2.\(profileID)"
     }
 
     func choose(_ value: String) {
@@ -563,16 +588,20 @@ final class SearchQueryModel: ObservableObject {
 // intermediary SwiftUI text-field screen or delayed synthetic Select press.
 struct NativeSearchExperience: UIViewControllerRepresentable {
     @EnvironmentObject private var api: APIClient
+    let profileID: String?
     let open: (MediaItem) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(profileID: profileID) }
 
     func makeUIViewController(context: Context) -> NativeSearchContainer {
-        let results = UIHostingController(
-            rootView: SearchExperience(open: open, queryModel: context.coordinator.query)
-                .environmentObject(api)
+        let results = SearchResultsHostingController(
+            rootView: AnyView(
+                SearchExperience(open: open, queryModel: context.coordinator.query)
+                    .environmentObject(api)
+            )
         )
         let search = UISearchController(searchResultsController: results)
+        results.searchController = search
         search.searchResultsUpdater = context.coordinator
         search.searchBar.placeholder = "Search OGTV"
         search.searchBar.autocorrectionType = .no
@@ -592,10 +621,42 @@ struct NativeSearchExperience: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, UISearchResultsUpdating {
-        let query = SearchQueryModel()
+        let query: SearchQueryModel
+
+        init(profileID: String?) {
+            query = SearchQueryModel(profileID: profileID)
+        }
+
         func updateSearchResults(for searchController: UISearchController) {
             query.text = searchController.searchBar.text ?? ""
         }
+    }
+}
+
+final class SearchResultsHostingController: UIHostingController<AnyView> {
+    weak var searchController: UISearchController?
+    private weak var observedScrollView: UIScrollView?
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let observedScrollView, observedScrollView.isDescendant(of: view) { return }
+        guard let scrollView = mainScrollView(in: view) else { return }
+        observedScrollView = scrollView
+        searchController?.searchControllerObservedScrollView = scrollView
+    }
+
+    private func mainScrollView(in root: UIView) -> UIScrollView? {
+        var found: [UIScrollView] = []
+        func walk(_ node: UIView) {
+            if let scrollView = node as? UIScrollView { found.append(scrollView) }
+            for child in node.subviews { walk(child) }
+        }
+        walk(root)
+        return found
+            .filter { $0.bounds.width > 0 && $0.bounds.height >= 240 }
+            .max { left, right in
+                left.bounds.width * left.bounds.height < right.bounds.width * right.bounds.height
+            }
     }
 }
 

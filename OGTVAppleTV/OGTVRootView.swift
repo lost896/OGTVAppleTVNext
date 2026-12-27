@@ -38,6 +38,7 @@ struct OGTVRootView: View {
     @State private var showingSearch = false
     @State private var showingSettings = false
     @State private var showingAmbient = false
+    @State private var showingProfiles = false
     @State private var pendingSearchItem: MediaItem?
     @State private var lastMovieCard: String?
     @State private var lastSeriesCard: String?
@@ -47,7 +48,7 @@ struct OGTVRootView: View {
     @FocusState private var navigationFocus: LibraryNavigationFocus?
 
     private var rootCoverVisible: Bool {
-        destination != nil || showingSearch || showingSettings || showingAmbient
+        destination != nil || showingSearch || showingSettings || showingAmbient || showingProfiles
     }
 
     private var ambientItems: [MediaItem] {
@@ -79,6 +80,9 @@ struct OGTVRootView: View {
         }
         .animation(.easeInOut(duration: 0.45), value: api.home != nil)
         .task { await api.loadHome() }
+        .onChange(of: api.activeProfile?.id, initial: true) { _, profileID in
+            watchlist.activate(profileID: profileID)
+        }
         .onChange(of: api.home == nil) { _, isNil in
             guard !isNil else { return }
             Task { @MainActor in
@@ -141,6 +145,15 @@ struct OGTVRootView: View {
             AmbientCinemaView(items: ambientItems, close: { showingAmbient = false })
                 .environmentObject(api)
         }
+        .fullScreenCover(isPresented: $showingProfiles, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                focusBottomBar(selectedTab)
+            }
+        }) {
+            ProfileSwitcherView(close: { showingProfiles = false })
+                .environmentObject(api)
+        }
     }
 
     private var libraryRoot: some View {
@@ -194,6 +207,7 @@ struct OGTVRootView: View {
                     open: { destination = .title($0) },
                     resume: { destination = .resume($0) },
                     startAmbient: { showingAmbient = true },
+                    openProfiles: { showingProfiles = true },
                     active: !rootCoverVisible,
                     focusScope: browsingFocusScope,
                     prefersHeroFocus: navigationFocus == nil
@@ -207,7 +221,7 @@ struct OGTVRootView: View {
         .onExitCommand {
             // Home needs this too: its hero/rails do not share the catalog's
             // focus binding. Back must explicitly request the visible dock.
-            guard destination == nil, !showingSearch, !showingSettings, !showingAmbient else { return }
+            guard destination == nil, !showingSearch, !showingSettings, !showingAmbient, !showingProfiles else { return }
             focusBottomBar(selectedTab)
         }
         .focusScope(browsingFocusScope)
@@ -287,7 +301,7 @@ struct OGTVRootView: View {
                 returnToLibrary += 1
             }
         }
-        .sheet(isPresented: $showingSearch, onDismiss: {
+        .fullScreenCover(isPresented: $showingSearch, onDismiss: {
             if let item = pendingSearchItem {
                 destination = .title(item)
                 pendingSearchItem = nil
@@ -295,8 +309,11 @@ struct OGTVRootView: View {
                 Task { @MainActor in await Task.yield(); focusBottomBar(DockSlot.search) }
             }
         }) {
-            NativeSearchExperience(open: { pendingSearchItem = $0; showingSearch = false })
-                .environmentObject(api)
+            NativeSearchExperience(
+                profileID: api.activeProfile?.id,
+                open: { pendingSearchItem = $0; showingSearch = false }
+            )
+            .environmentObject(api)
         }
     }
 
@@ -337,6 +354,7 @@ struct OGTVRootView: View {
         showingSearch = false
         showingSettings = false
         showingAmbient = false
+        showingProfiles = false
         selectedTab = DockSlot.home
         navigationFocus = .dock(DockSlot.home)
     }
@@ -356,6 +374,7 @@ private struct HomeExperience: View {
     let open: (MediaItem) -> Void
     let resume: (MediaItem) -> Void
     let startAmbient: () -> Void
+    let openProfiles: () -> Void
     let active: Bool
     let focusScope: Namespace.ID
     let prefersHeroFocus: Bool
@@ -472,6 +491,17 @@ private struct HomeExperience: View {
                     .tracking(1.5)
                     .foregroundStyle(.white.opacity(0.62))
             }
+            Button { openProfiles() } label: {
+                HStack(spacing: 9) {
+                    ProfileAvatar(profile: api.activeProfile, size: 30)
+                    Text(api.activeProfile?.name ?? "Profiles")
+                        .font(.system(size: 17, weight: .bold))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(CinemaChipStyle())
+            .focusEffectDisabled()
+            .accessibilityLabel(Text("Switch profile"))
             Button { startAmbient() } label: {
                 Image(systemName: "sparkles.tv")
             }
@@ -861,6 +891,13 @@ private struct ContinueWatchingCard: View {
 struct HomeCard: View {
     let item: MediaItem
     let open: () -> Void
+    var posterWidth: CGFloat = 215
+
+    private var posterHeight: CGFloat { (posterWidth * 305 / 215).rounded() }
+    private var titleSize: CGFloat { posterWidth >= 240 ? 20 : 17 }
+    private var metaSize: CGFloat { posterWidth >= 240 ? 15 : 13 }
+    private var ratingSize: CGFloat { posterWidth >= 240 ? 15 : 13 }
+    private var ratingIconSize: CGFloat { posterWidth >= 240 ? 13 : 11 }
 
     private var progress: Double {
         guard item.durationSeconds > 0, item.positionSeconds > 0 else { return 0 }
@@ -872,7 +909,7 @@ struct HomeCard: View {
             VStack(alignment: .leading, spacing: 9) {
                 ZStack(alignment: .bottomLeading) {
                     OGTVArtwork(url: item.poster, title: item.title)
-                        .frame(width: 215, height: 305)
+                        .frame(width: posterWidth, height: posterHeight)
                     LinearGradient(colors: [.clear, .black.opacity(0.70)], startPoint: .center, endPoint: .bottom)
                     if progress > 0 {
                         CinemaProgressBar(value: progress, height: 5, tint: OGTVTheme.accent)
@@ -881,8 +918,8 @@ struct HomeCard: View {
                     }
                     if let rating = item.rating, rating > 0 {
                         HStack(spacing: 4) {
-                            Image(systemName: "star.fill").font(.system(size: 11, weight: .bold))
-                            Text(String(format: "%.1f", rating)).font(.system(size: 13, weight: .bold))
+                            Image(systemName: "star.fill").font(.system(size: ratingIconSize, weight: .bold))
+                            Text(String(format: "%.1f", rating)).font(.system(size: ratingSize, weight: .bold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
@@ -892,16 +929,16 @@ struct HomeCard: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     }
                 }
-                .frame(width: 215, height: 305)
+                .frame(width: posterWidth, height: posterHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(Color.white.opacity(0.09), lineWidth: 1)
                 }
                 Text(item.title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: titleSize, weight: .semibold))
                     .lineLimit(1)
-                    .frame(width: 215, alignment: .leading)
+                    .frame(width: posterWidth, alignment: .leading)
                 HStack(spacing: 6) {
                     if let year = item.year { Text(String(year)) }
                     if item.year != nil { Text("·") }
@@ -911,10 +948,10 @@ struct HomeCard: View {
                         Text(item.runtime)
                     }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: metaSize, weight: .medium))
                 .foregroundStyle(OGTVTheme.textTertiary)
                 .lineLimit(1)
-                .frame(width: 215, alignment: .leading)
+                .frame(width: posterWidth, alignment: .leading)
             }
         }
         .buttonStyle(PosterFocusStyle(cornerRadius: 18))

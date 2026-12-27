@@ -191,6 +191,41 @@ struct HomeResponse: Decodable {
     enum CodingKeys: String, CodingKey { case lastRefreshAt = "last_refresh_at", sections }
 }
 
+struct OGTVProfile: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name }
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        name = try box.decodeIfPresent(String.self, forKey: .name) ?? id
+    }
+}
+
+struct ProfilesResponse: Decodable {
+    let profiles: [OGTVProfile]
+
+    enum CodingKeys: String, CodingKey { case profiles, results }
+
+    init(from decoder: Decoder) throws {
+        if let direct = try? [OGTVProfile](from: decoder) {
+            profiles = direct
+            return
+        }
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        profiles = try box.decodeIfPresent([OGTVProfile].self, forKey: .profiles)
+            ?? box.decodeIfPresent([OGTVProfile].self, forKey: .results)
+            ?? []
+    }
+}
+
 struct SnapshotFeed: Decodable {
     let items: [MediaItem]
     enum CodingKeys: String, CodingKey { case items, cards, results, titles }

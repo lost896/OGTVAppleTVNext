@@ -27,6 +27,7 @@ struct DetailExperience: View {
     @State private var subtitles: [PlaybackSubtitle] = []
     @State private var loading = false
     @State private var error: String?
+    @State private var reportMessage: String?
     @State private var resume: WatchProgress?
     @State private var pendingNext: EpisodeRecord?
     @State private var nextCountdown = 5
@@ -255,6 +256,7 @@ struct DetailExperience: View {
                                 .lineLimit(4)
                                 .foregroundStyle(.white.opacity(0.82))
                             movieActions
+                            reportControls
                             errorLabel
                         }
                         .frame(maxWidth: 980, alignment: .leading)
@@ -378,6 +380,7 @@ struct DetailExperience: View {
                     }
                     .frame(width: 200, alignment: .leading)
                 }
+                reportControls
                 Text("Season \(season)")
                     .font(.system(size: 24, weight: .semibold, design: .serif))
                 Text("\(visible.filter { watched.contains($0.id) }.count) of \(visible.count) episodes completed")
@@ -723,6 +726,25 @@ struct DetailExperience: View {
         }
     }
 
+    private var reportControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                Task { reportMessage = await api.reportMaintenanceIssue(content.contentKey, issue: "metadata") }
+            } label: {
+                Label(reportMessage == nil ? "Wrong title or episodes? Report it" : "Report sent to the PC backend", systemImage: "flag")
+            }
+            .buttonStyle(OGTVFocusStyle())
+            .focusEffectDisabled()
+            if let reportMessage {
+                Label(reportMessage, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(OGTVTheme.accent)
+                    .lineLimit(2)
+            }
+        }
+        .font(.system(size: 15, weight: .semibold))
+    }
+
     @ViewBuilder
     private var errorLabel: some View {
         if let error {
@@ -743,6 +765,7 @@ struct DetailExperience: View {
     // MARK: - Playback
 
     private func prepare() async {
+        reportMessage = nil
         do {
             let loaded = try await api.loadTitle(item.parentContentKey ?? item.contentKey, refresh: true)
             try Task.checkCancellation()
@@ -845,7 +868,8 @@ struct DetailExperience: View {
             watched.insert(activeEpisode.id)
         }
         let savedKey = playbackKey
-        Task { await api.saveWatchProgress(savedKey, position: position, duration: duration) }
+        let profileID = api.activeProfile?.id
+        Task { await api.saveWatchProgress(savedKey, position: position, duration: duration, profileID: profileID) }
         destroyPlaybackPlayer(&player)
     }
 

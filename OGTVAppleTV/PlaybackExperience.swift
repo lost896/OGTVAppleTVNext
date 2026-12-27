@@ -368,7 +368,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
         func save(completed: Bool = false) {
             let duration = reliablePlaybackDuration(for: player)
             let position = completed ? duration : player.currentTime().seconds
-            Task { await api.saveWatchProgress(contentKey, position: position, duration: duration) }
+            let profileID = api.activeProfile?.id
+            Task { await api.saveWatchProgress(contentKey, position: position, duration: duration, profileID: profileID) }
         }
 
         private func reportFailure(_ message: String) {

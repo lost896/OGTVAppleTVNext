@@ -191,6 +191,7 @@ struct SectionHeading: View {
     let eyebrow: String
     let title: String
     var trailing: String? = nil
+    var titleSize: CGFloat = 36
 
     var body: some View {
         HStack(alignment: .lastTextBaseline) {
@@ -200,7 +201,7 @@ struct SectionHeading: View {
                     .tracking(2.2)
                     .foregroundStyle(OGTVTheme.accent)
                 Text(title)
-                    .font(.system(size: 36, weight: .bold, design: .serif))
+                    .font(.system(size: titleSize, weight: .bold, design: .serif))
             }
             Spacer()
             if let trailing {
@@ -345,6 +346,7 @@ struct ExperienceSettings: View {
 
     @State private var statusMessage: String?
     @State private var statusTask: Task<Void, Never>?
+    @State private var showingProfiles = false
 
     private var effectsLabel: String {
         switch effectsLevel {
@@ -371,6 +373,7 @@ struct ExperienceSettings: View {
                         alignment: .leading,
                         spacing: 26
                     ) {
+                        profileCard
                         playbackCard
                         atmosphereCard
                         dataCard
@@ -386,6 +389,10 @@ struct ExperienceSettings: View {
                 .padding(.top, 54)
                 .padding(.bottom, 40)
             }
+        }
+        .fullScreenCover(isPresented: $showingProfiles) {
+            ProfileSwitcherView(close: { showingProfiles = false })
+                .environmentObject(api)
         }
         .onExitCommand(perform: close)
         .onDisappear { statusTask?.cancel() }
@@ -408,6 +415,32 @@ struct ExperienceSettings: View {
             Button("Done") { close() }
                 .buttonStyle(OGTVFocusStyle(prominent: true))
                 .focusEffectDisabled()
+        }
+    }
+
+    private var profileCard: some View {
+        SettingsCard(eyebrow: "PROFILES", title: "Who is watching?") {
+            HStack(spacing: 18) {
+                ProfileAvatar(profile: api.activeProfile, size: 74)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(api.activeProfile?.name ?? "Shared history")
+                        .font(.system(size: 24, weight: .semibold, design: .serif))
+                    Text(api.activeProfile == nil
+                         ? "Pick a profile to keep watch history, My List and search recents separate."
+                         : "Watch history, continue watching, My List and search recents stay with this profile.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(OGTVTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button {
+                showingProfiles = true
+            } label: {
+                Label("Switch profile", systemImage: "person.2.fill")
+                    .font(.system(size: 19, weight: .bold))
+            }
+            .buttonStyle(OGTVFocusStyle(prominent: true))
+            .focusEffectDisabled()
         }
     }
 
@@ -509,6 +542,7 @@ struct ExperienceSettings: View {
         SettingsCard(eyebrow: "ABOUT", title: "OGTV Next 2.0") {
             SettingsValueRow(label: "Library", value: api.databaseTotals.all > 0 ? "\(api.databaseTotals.all) titles" : "Loading…")
             SettingsValueRow(label: "Server", value: api.serverLabel)
+            SettingsValueRow(label: "Profile", value: api.activeProfile?.name ?? "Shared history")
             SettingsValueRow(label: "GPU effects", value: effectsLabel)
             SettingsValueRow(label: "My List", value: "\(watchlist.count) saved")
             SettingsValueRow(label: "Playback", value: "Native tvOS player · HLS")

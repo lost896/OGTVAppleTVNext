@@ -6,9 +6,19 @@ import Foundation
 @MainActor
 final class WatchlistStore: ObservableObject {
     @Published private(set) var saved: [SavedTitle] = []
-    private let storageKey = "ogtv.watchlist.v1"
+    private var activeProfileID: String?
+    private let legacyStorageKey = "ogtv.watchlist.v1"
+    private let migrationKey = "ogtv.watchlist.migrated.v2"
 
     init() {
+        load()
+    }
+
+    func activate(profileID: String?) {
+        let normalized = profileID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = normalized?.isEmpty == false ? normalized : nil
+        guard target != activeProfileID else { return }
+        activeProfileID = target
         load()
     }
 
@@ -41,10 +51,31 @@ final class WatchlistStore: ObservableObject {
         persist()
     }
 
+    private func storageKey(for profileID: String?) -> String {
+        guard let profileID, !profileID.isEmpty else { return legacyStorageKey }
+        return "ogtv.watchlist.v2.\(profileID)"
+    }
+
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([SavedTitle].self, from: data) else { return }
-        saved = decoded.filter {
+        let key = storageKey(for: activeProfileID)
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([SavedTitle].self, from: data) {
+            saved = valid(decoded)
+            return
+        }
+        if activeProfileID != nil, !UserDefaults.standard.bool(forKey: migrationKey),
+           let data = UserDefaults.standard.data(forKey: legacyStorageKey),
+           let legacy = try? JSONDecoder().decode([SavedTitle].self, from: data) {
+            saved = valid(legacy)
+            UserDefaults.standard.set(true, forKey: migrationKey)
+            persist()
+            return
+        }
+        saved = []
+    }
+
+    private func valid(_ titles: [SavedTitle]) -> [SavedTitle] {
+        titles.filter {
             !$0.contentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -52,7 +83,7 @@ final class WatchlistStore: ObservableObject {
 
     private func persist() {
         guard let data = try? JSONEncoder().encode(saved) else { return }
-        UserDefaults.standard.set(data, forKey: storageKey)
+        UserDefaults.standard.set(data, forKey: storageKey(for: activeProfileID))
     }
 }
 
