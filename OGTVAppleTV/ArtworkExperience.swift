@@ -76,6 +76,11 @@ final class OGTVArtworkPipeline: ObservableObject {
 
 struct OGTVArtwork: View {
     @EnvironmentObject private var api: APIClient
+    @Environment(\.posterMotionActive) private var posterMotionActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var posterDrift = false
+
+    private var animatePoster: Bool { posterMotionActive && !reduceMotion }
     @State private var image: UIImage?
     @State private var failed = false
     @State private var imageTitle = ""
@@ -95,6 +100,9 @@ struct OGTVArtwork: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: contentMode)
+                    // A small off-centre zoom adds a gentle pan within the
+                    // existing poster mask; the title and focus ring stay still.
+                    .scaleEffect(posterDrift ? 1.12 : 1, anchor: UnitPoint(x: 0.32, y: 0.38))
                     .id(ObjectIdentifier(image))
                     .transition(.opacity)
             } else if failed {
@@ -114,6 +122,16 @@ struct OGTVArtwork: View {
             }
         }
         .animation(.easeInOut(duration: 0.38), value: imageID)
+        .task(id: animatePoster) {
+            guard animatePoster else {
+                withAnimation(.easeOut(duration: 0.25)) { posterDrift = false }
+                return
+            }
+            while !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 8)) { posterDrift.toggle() }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            }
+        }
         .task(id: api.artworkURL(url)) {
             // Keep the previous artwork while loading another image of the
             // same title, but never show a different title's recycled poster.

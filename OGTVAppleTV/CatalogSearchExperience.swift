@@ -184,8 +184,10 @@ struct CatalogExperience: View {
                         applyCurrentFilters()
                     }
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, 16)
             }
+            .contentMargins(.horizontal, 28, for: .scrollContent)
+            .padding(.horizontal, -28)
             if !genreChoices.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -201,8 +203,10 @@ struct CatalogExperience: View {
                             }
                         }
                     }
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 16)
                 }
+                .contentMargins(.horizontal, 28, for: .scrollContent)
+                .padding(.horizontal, -28)
             }
         }
     }
@@ -393,8 +397,10 @@ struct SearchExperience: View {
                         .focusEffectDisabled()
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 16)
             }
+            .contentMargins(.horizontal, 28, for: .scrollContent)
+            .padding(.horizontal, -28)
         }
     }
 

@@ -497,7 +497,8 @@ struct DetailExperience: View {
             .padding(.vertical, 14)
             .padding(.horizontal, 12)
         }
-        .scrollClipDisabled()
+        .contentMargins(.horizontal, 28, for: .scrollContent)
+        .padding(.horizontal, -28)
     }
 
     private func jumpToSeason(_ value: Int) {
@@ -705,7 +706,8 @@ struct DetailExperience: View {
                 }
                 .padding(.vertical, 16)
             }
-            .scrollClipDisabled()
+            .contentMargins(.horizontal, 28, for: .scrollContent)
+            .padding(.horizontal, -28)
         }
     }
 
@@ -739,7 +741,8 @@ struct DetailExperience: View {
                 }
                 .padding(.vertical, 16)
             }
-            .scrollClipDisabled()
+            .contentMargins(.horizontal, 28, for: .scrollContent)
+            .padding(.horizontal, -28)
         }
     }
 

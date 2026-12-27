@@ -1047,14 +1047,28 @@ final class APIClient: ObservableObject {
         var resolved: [MediaItem] = []
         var missingKeys: [String] = []
         for snapshotItem in orderedSnapshot {
-            if let databaseItem = catalogItem(matching: snapshotItem) {
-                resolved.append(databaseItem)
+            // Episode keys must be resolved before title matching: the title
+            // fallback otherwise replaces separate episodes with the same show.
+            if snapshotItem.season > 0, snapshotItem.episode > 0,
+               snapshotItem.kind == "tv", snapshotItem.parentContentKey != nil {
+                // The current server sends the parent's key with separate season
+                // and episode fields. Keep those fields and the feed artwork.
+                resolved.append(snapshotItem)
             } else if snapshotItem.contentKey.contains(":s") {
                 do {
                     resolved.append(try await resolveEpisode(snapshotItem))
                 } catch {
-                    missingKeys.append(snapshotItem.contentKey)
+                    // Retain a complete episode supplied by the snapshot even
+                    // while the parent details are temporarily unavailable.
+                    if snapshotItem.season > 0, snapshotItem.episode > 0,
+                       snapshotItem.parentContentKey != nil {
+                        resolved.append(snapshotItem)
+                    } else {
+                        missingKeys.append(snapshotItem.contentKey)
+                    }
                 }
+            } else if let databaseItem = catalogItem(matching: snapshotItem) {
+                resolved.append(databaseItem)
             } else {
                 // Provider snapshots can contain valid title keys that have
                 // not appeared in the paged catalog yet. Resolve those keys

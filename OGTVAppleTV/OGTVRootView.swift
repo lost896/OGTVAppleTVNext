@@ -741,7 +741,8 @@ private struct HomeExperience: View {
                 }
                 .padding(.vertical, 18)
             }
-            .scrollClipDisabled()
+            .contentMargins(.horizontal, 28, for: .scrollContent)
+            .padding(.horizontal, -28)
         }
     }
 
@@ -771,9 +772,9 @@ private struct HomeExperience: View {
                         }
                     }
                     .padding(.vertical, 18)
-                    .padding(.leading, 10)
                 }
-                .scrollClipDisabled()
+                .contentMargins(.horizontal, 28, for: .scrollContent)
+                .padding(.horizontal, -28)
             }
         }
     }
@@ -795,7 +796,8 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
-                .scrollClipDisabled()
+                .contentMargins(.horizontal, 28, for: .scrollContent)
+                .padding(.horizontal, -28)
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -816,6 +818,24 @@ private struct HomeExperience: View {
         }
     }
 
+    // Keep snapshot ordering by first appearance, but group releases by series.
+    private var episodeGroups: [[MediaItem]] {
+        var groups: [[MediaItem]] = []
+        var indices: [String: Int] = [:]
+        for item in api.episodeItems {
+            let key = item.parentContentKey ?? item.contentKey
+            if let index = indices[key] {
+                if !groups[index].contains(where: { $0.season == item.season && $0.episode == item.episode }) {
+                    groups[index].append(item)
+                }
+            } else {
+                indices[key] = groups.count
+                groups.append([item])
+            }
+        }
+        return groups
+    }
+
     @ViewBuilder
     private var episodeShelf: some View {
         if !api.episodeItems.isEmpty {
@@ -827,14 +847,15 @@ private struct HomeExperience: View {
                 )
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 22) {
-                        ForEach(Array(api.episodeItems.enumerated()), id: \.offset) { pair in
-                            let item = pair.element
-                            EpisodeHomeCard(item: item, open: { open(item) })
+                        ForEach(Array(episodeGroups.enumerated()), id: \.offset) { _, group in
+                            let item = group[0]
+                            EpisodeHomeCard(item: item, releases: group, open: { open(item) })
                         }
                     }
                     .padding(.vertical, 18)
                 }
-                .scrollClipDisabled()
+                .contentMargins(.horizontal, 28, for: .scrollContent)
+                .padding(.horizontal, -28)
             }
         }
     }
@@ -855,8 +876,10 @@ private struct HomeExperience: View {
                                 .focusEffectDisabled()
                             }
                         }
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 20)
                     }
+                    .contentMargins(.horizontal, 28, for: .scrollContent)
+                    .padding(.horizontal, -28)
                 }
             }
         }
@@ -875,7 +898,8 @@ private struct HomeExperience: View {
                     }
                     .padding(.vertical, 18)
                 }
-                .scrollClipDisabled()
+                .contentMargins(.horizontal, 28, for: .scrollContent)
+                .padding(.horizontal, -28)
             }
         }
     }
@@ -1086,13 +1110,11 @@ private struct WideHomeCard: View {
 
 private struct EpisodeHomeCard: View {
     let item: MediaItem
+    let releases: [MediaItem]
     let open: () -> Void
 
     private var episodeLabel: String {
-        if item.season > 0, item.episode > 0 {
-            return "S\(item.season) · E\(item.episode)"
-        }
-        return item.kind == "tv" ? "SERIES" : "FILM"
+        releases.count == 1 ? "1 NEW EPISODE" : "\(releases.count) NEW EPISODES"
     }
 
     var body: some View {
@@ -1119,17 +1141,21 @@ private struct EpisodeHomeCard: View {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .stroke(Color.white.opacity(0.10), lineWidth: 1)
                 }
-                if !item.overview.isEmpty {
-                    Text(item.overview)
-                        .font(.system(size: 15))
-                        .foregroundStyle(OGTVTheme.textSecondary)
-                        .lineLimit(2)
-                        .frame(width: 380, alignment: .leading)
-                }
             }
         }
         .buttonStyle(PosterFocusStyle(cornerRadius: 20))
         .focusEffectDisabled()
+    }
+}
+
+struct PosterMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var posterMotionActive: Bool {
+        get { self[PosterMotionKey.self] }
+        set { self[PosterMotionKey.self] = newValue }
     }
 }
 
@@ -1139,6 +1165,7 @@ struct PosterFocusStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .environment(\.posterMotionActive, focused)
             .focusEffectDisabled()
             // The ring is wider than the card and is drawn before the scale
             // effect, so it scales with the card and stays clear of the poster and text.
