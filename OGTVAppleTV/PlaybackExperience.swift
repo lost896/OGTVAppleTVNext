@@ -115,7 +115,7 @@ struct SystemPlayer: UIViewControllerRepresentable {
         if controller.contentOverlayView != nil {
             let infoController = UIViewController()
             infoController.title = "Details"
-            infoController.preferredContentSize = CGSize(width: 1500, height: 520)
+            infoController.preferredContentSize = CGSize(width: 1500, height: 370)
             let infoArtwork = UIImageView()
             infoArtwork.translatesAutoresizingMaskIntoConstraints = false
             infoArtwork.contentMode = .scaleAspectFit
@@ -133,17 +133,27 @@ struct SystemPlayer: UIViewControllerRepresentable {
             infoText.translatesAutoresizingMaskIntoConstraints = false
             infoText.axis = .vertical
             infoText.spacing = 14
+            let safe = infoController.view.safeAreaLayoutGuide
             infoController.view.addSubview(infoArtwork)
             infoController.view.addSubview(infoText)
+            // Keep both elements centered within the *same* safe-area guide.
+            // The native info panel changes size while animating, so anchoring
+            // the artwork to the raw view edges and text to the safe area
+            // can lift the artwork completely outside the presented region.
+            let desiredHeight = infoArtwork.heightAnchor.constraint(equalToConstant: 290)
+            desiredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                infoArtwork.leadingAnchor.constraint(equalTo: infoController.view.leadingAnchor, constant: 50),
-                infoArtwork.topAnchor.constraint(equalTo: infoController.view.topAnchor, constant: 24),
-                infoArtwork.bottomAnchor.constraint(equalTo: infoController.view.bottomAnchor, constant: -24),
-                infoArtwork.widthAnchor.constraint(equalToConstant: 210),
+                infoArtwork.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 50),
+                infoArtwork.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+                infoArtwork.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 18),
+                infoArtwork.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -18),
+                infoArtwork.widthAnchor.constraint(equalToConstant: 205),
+                desiredHeight,
                 infoText.leadingAnchor.constraint(equalTo: infoArtwork.trailingAnchor, constant: 36),
-                infoText.trailingAnchor.constraint(equalTo: infoController.view.trailingAnchor, constant: -50),
-                infoText.bottomAnchor.constraint(equalTo: infoController.view.safeAreaLayoutGuide.bottomAnchor, constant: -40),
-                infoText.topAnchor.constraint(greaterThanOrEqualTo: infoController.view.safeAreaLayoutGuide.topAnchor, constant: 30)
+                infoText.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -50),
+                infoText.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+                infoText.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 18),
+                infoText.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -18)
             ])
             controller.customInfoViewControllers = [infoController]
             context.coordinator.infoArtworkImageView = infoArtwork
@@ -483,7 +493,13 @@ struct SystemPlayer: UIViewControllerRepresentable {
         }
 
         private func updateSubtitleMenu() {
-            guard subtitle != nil || nativeEnglishOption != nil, let controller = playerController else { return }
+            guard let controller = playerController else { return }
+            // Apple's native English option already controls the exact track
+            // used by renderSubtitle; don't show a second, identical menu.
+            if nativeEnglishOption != nil || subtitle == nil {
+                controller.transportBarCustomMenuItems = []
+                return
+            }
             if #available(tvOS 15.0, *) {
                 let off = UIAction(title: "Off", state: subtitlesEnabled ? .off : .on) { [weak self] _ in
                     Task { @MainActor in self?.setSubtitlesEnabled(false) }
