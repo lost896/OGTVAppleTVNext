@@ -813,13 +813,13 @@ struct DetailExperience: View {
                 Task {
                     let result = await api.reportMaintenanceIssue(content.contentKey, issue: "metadata")
                     reportFailed = !result.ok
-                    reportMessage = result.message
+                    reportMessage = result.ok ? "Report saved." : result.message
                 }
             } label: {
                 Label(
                     reportMessage == nil
                         ? "Wrong title or episodes? Report it"
-                        : (reportFailed ? "Report not sent. Try again" : "Report sent to the PC backend"),
+                        : (reportFailed ? "Report not sent. Try again" : "Report saved"),
                     systemImage: reportFailed ? "exclamationmark.triangle.fill" : "flag"
                 )
             }

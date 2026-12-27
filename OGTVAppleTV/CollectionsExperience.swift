@@ -8,7 +8,7 @@ struct CollectionsExperience: View {
     let returnRequest: Int
     var active: Bool = true
     @State private var groups: [MovieGroup] = []
-    @State private var selected: MovieGroup?
+    let open: (MovieGroup) -> Void
     @State private var loading = false
     @State private var error: String?
 
@@ -18,7 +18,7 @@ struct CollectionsExperience: View {
                 palette: .brand,
                 style: .library,
                 intensity: 0.62,
-                active: active && selected == nil
+                active: active
             )
             .ignoresSafeArea()
             ScrollViewReader { proxy in
@@ -100,22 +100,13 @@ struct CollectionsExperience: View {
         }
         }
         .task { await load() }
-        .fullScreenCover(item: $selected, onDismiss: {
-            Task { @MainActor in
-                await Task.yield()
-                navigationFocus.wrappedValue = .dock(3)
-                await load()
-            }
-        }) { group in
-            CollectionWorldExperience(group: group, close: { selected = nil }).environmentObject(api)
-        }
     }
 
     private func collectionCard(_ group: MovieGroup) -> some View {
         let released = group.releasedMembers
         let inLibrary = released.filter(\.inDatabase).count
         let fraction = released.isEmpty ? 0 : Double(inLibrary) / Double(released.count)
-        return Button { selected = group } label: {
+        return Button { open(group) } label: {
             VStack(alignment: .leading, spacing: 12) {
                 ZStack(alignment: .bottomLeading) {
                     OGTVArtwork(
@@ -176,7 +167,7 @@ struct CollectionsExperience: View {
     }
 }
 
-private struct CollectionWorldExperience: View {
+struct CollectionWorldExperience: View {
     @EnvironmentObject private var api: APIClient
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var pickerFocus
@@ -223,6 +214,7 @@ private struct CollectionWorldExperience: View {
     var body: some View {
         GeometryReader { viewport in
             ZStack {
+                OGTVTheme.background.ignoresSafeArea()
                 // The artwork must not participate in the foreground's size.
                 Color.clear
                     .frame(width: viewport.size.width, height: viewport.size.height)

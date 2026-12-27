@@ -34,6 +34,7 @@ struct OGTVRootView: View {
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var browsingFocusScope
     @State private var destination: OGTVDestination?
+    @State private var selectedCollection: MovieGroup?
     @State private var selectedTab = DockSlot.home
     @State private var showingSearch = false
     @State private var showingSettings = false
@@ -76,6 +77,17 @@ struct OGTVRootView: View {
                     cinemaOfflineView(message)
                         .transition(.opacity)
                 }
+            } else if let collection = selectedCollection {
+                CollectionWorldExperience(group: collection, close: {
+                    selectedCollection = nil
+                    Task { @MainActor in
+                        await Task.yield()
+                        focusHomeBar(DockSlot.collections)
+                    }
+                })
+                .id(collection.id)
+                .environmentObject(api)
+                .transition(.opacity)
             } else {
                 libraryRoot
                     .transition(.opacity)
@@ -202,7 +214,12 @@ struct OGTVRootView: View {
                             navigationFocus: $navigationFocus,
                             lastFocusedCard: $lastCollectionCard,
                             returnRequest: returnToLibrary,
-                            active: !rootCoverVisible
+                            active: !rootCoverVisible,
+                            open: { group in
+                                lastCollectionCard = "collection:\(group.id)"
+                                navigationFocus = nil
+                                selectedCollection = group
+                            }
                         )
                     case DockSlot.myList:
                         MyListExperience(
@@ -379,6 +396,7 @@ struct OGTVRootView: View {
     private func returnFromSleep() {
         guard playbackLifecycle.restoreForeground() else { return }
         destination = nil
+        selectedCollection = nil
         showingSearch = false
         showingSettings = false
         showingAmbient = false
