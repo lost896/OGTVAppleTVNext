@@ -228,15 +228,16 @@ private struct CollectionWorldExperience: View {
                 style: .collection,
                 active: opened == nil
             )
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 24) {
-                    Spacer(minLength: 150)
+            // A horizontal shelf belongs in a fixed collection layout. A
+            // nested vertical ScrollView lets tvOS focus scrolling overshoot
+            // and push the entire poster row above the display.
+            VStack(alignment: .leading, spacing: 16) {
                     Text("CONNECTED WORLDS")
                         .font(.system(size: 14, weight: .black))
                         .tracking(3)
                         .foregroundStyle(OGTVTheme.accent)
                     Text(content.name)
-                        .font(.system(size: 64, weight: .medium, design: .serif))
+                        .font(.system(size: 56, weight: .medium, design: .serif))
                         .lineLimit(2)
                         .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
                     HStack(spacing: 14) {
@@ -264,6 +265,7 @@ private struct CollectionWorldExperience: View {
                         Label(message, systemImage: "exclamationmark.triangle.fill")
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(OGTVTheme.warning)
+                            .lineLimit(2)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 28) {
@@ -271,19 +273,21 @@ private struct CollectionWorldExperience: View {
                                 memberCard(pair.element, number: pair.offset + 1)
                             }
                         }
-                        .padding(.vertical, 18)
+                        .padding(.vertical, 34)
                     }
+                    .frame(height: 510)
                     .contentMargins(.horizontal, 28, for: .scrollContent)
                     .padding(.horizontal, -28)
                     if members.isEmpty {
                         Text("No films are listed in this collection yet.")
                             .foregroundStyle(OGTVTheme.textSecondary)
                     }
-                    Spacer(minLength: 60)
-                }
-                .padding(.horizontal, 72)
-                .padding(.bottom, 40)
+                    Spacer(minLength: 0)
             }
+            .padding(.horizontal, 72)
+            .padding(.top, 32)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .disabled(busy || !candidates.isEmpty)
             .allowsHitTesting(!busy && candidates.isEmpty)
             if busy {
