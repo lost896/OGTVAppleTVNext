@@ -29,6 +29,10 @@ struct DetailExperience: View {
     @State private var error: String?
     @State private var reportMessage: String?
     @State private var reportFailed = false
+    @State private var reportID: Int?
+    @State private var reportStatus: ViewerReportProgress?
+    @State private var submittingReport = false
+    @State private var refreshingReportedTitle = false
     @State private var resume: WatchProgress?
     @State private var pendingNext: EpisodeRecord?
     @State private var nextCountdown = 5
@@ -123,6 +127,10 @@ struct DetailExperience: View {
         }
         .task(id: item.contentKey) {
             await prepare()
+        }
+        .task(id: reportID) {
+            guard let reportID else { return }
+            await watchReport(reportID)
         }
         .onExitCommand {
             if let next = pendingNext {
@@ -807,32 +815,108 @@ struct DetailExperience: View {
         }
     }
 
+    private var reportStorageKey: String {
+        "ogtv.title.report.\(item.parentContentKey ?? item.contentKey)"
+    }
+
+    private var reportPending: Bool {
+        submittingReport || (reportID != nil && reportStatus?.terminal != true)
+    }
+
     private var reportControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                Task {
-                    let result = await api.reportMaintenanceIssue(content.contentKey, issue: "metadata")
-                    reportFailed = !result.ok
-                    reportMessage = result.ok ? "Report saved." : result.message
-                }
+                Task { await submitWrongTitleReport() }
             } label: {
                 Label(
-                    reportMessage == nil
-                        ? "Wrong title or episodes? Report it"
-                        : (reportFailed ? "Report not sent. Try again" : "Report saved"),
-                    systemImage: reportFailed ? "exclamationmark.triangle.fill" : "flag"
+                    reportPending ? "Report in progress" : "Wrong title or episodes? Report it",
+                    systemImage: "flag"
                 )
             }
             .buttonStyle(OGTVFocusStyle())
             .focusEffectDisabled()
-            if let reportMessage {
-                Label(reportMessage, systemImage: reportFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            .disabled(reportPending || refreshingReportedTitle)
+            if reportPending {
+                ProgressView().tint(OGTVTheme.accent)
+            }
+            if let reportStatus {
+                Label(reportStatus.label, systemImage: reportStatus.succeeded ? "checkmark.circle.fill" : (reportStatus.terminal ? "exclamationmark.triangle" : "clock"))
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(reportFailed ? OGTVTheme.warning : OGTVTheme.accent)
-                    .lineLimit(2)
+                    .foregroundStyle(reportStatus.terminal && !reportStatus.succeeded ? OGTVTheme.warning : OGTVTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                if reportStatus.succeeded {
+                    Button {
+                        Task { await retryReportedTitle() }
+                    } label: {
+                        Label(refreshingReportedTitle ? "Refreshing…" : "Retry", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(OGTVFocusStyle(prominent: true))
+                    .focusEffectDisabled()
+                    .disabled(refreshingReportedTitle)
+                }
+            }
+            if let reportMessage {
+                Text(reportMessage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(reportFailed ? OGTVTheme.warning : OGTVTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(size: 15, weight: .semibold))
+    }
+
+    private func submitWrongTitleReport() async {
+        guard !reportPending else { return }
+        submittingReport = true
+        defer { submittingReport = false }
+        reportMessage = nil
+        reportFailed = false
+        do {
+            let result = try await api.submitTitleReport(content.contentKey)
+            reportStatus = result
+            UserDefaults.standard.set(result.reportID, forKey: reportStorageKey)
+            reportID = result.reportID
+        } catch {
+            reportFailed = true
+            reportMessage = "Report not sent. Try again."
+        }
+    }
+
+    private func watchReport(_ id: Int) async {
+        while !Task.isCancelled {
+            do {
+                let result = try await api.loadReportProgress(id)
+                try Task.checkCancellation()
+                reportStatus = result
+                reportMessage = nil
+                reportFailed = false
+                if result.terminal { return }
+                try await Task.sleep(for: .seconds(3))
+            } catch is CancellationError {
+                return
+            } catch {
+                reportFailed = true
+                reportMessage = "Waiting for Core to reconnect…"
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            }
+        }
+    }
+
+    private func retryReportedTitle() async {
+        guard let reportStatus, reportStatus.succeeded, !refreshingReportedTitle else { return }
+        refreshingReportedTitle = true
+        defer { refreshingReportedTitle = false }
+        do {
+            let refreshed = try await api.loadTitle(reportStatus.contentKey ?? content.contentKey, refresh: true)
+            try Task.checkCancellation()
+            detail = refreshed
+            reportMessage = "Title refreshed."
+            if refreshed.kind == "movie" { play(refreshed.contentKey) }
+        } catch is CancellationError {
+        } catch {
+            reportFailed = true
+            reportMessage = "Could not refresh the title. Try again."
+        }
     }
 
     @ViewBuilder
@@ -857,6 +941,8 @@ struct DetailExperience: View {
     private func prepare() async {
         reportMessage = nil
         reportFailed = false
+        let storedReportID = UserDefaults.standard.integer(forKey: reportStorageKey)
+        if storedReportID > 0 { reportID = storedReportID }
         do {
             let loaded = try await api.loadTitle(item.parentContentKey ?? item.contentKey, refresh: true)
             try Task.checkCancellation()

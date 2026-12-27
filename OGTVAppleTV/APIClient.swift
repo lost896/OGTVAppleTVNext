@@ -7,6 +7,40 @@ struct CatalogQuery: Equatable {
     var genre: String?
 }
 
+struct ViewerReportProgress: Decodable {
+    let reportID: Int
+    let state: String
+    let message: String
+    let cooldownSeconds: Int?
+    let contentKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case reportID = "report_id"
+        case state, message
+        case cooldownSeconds = "cooldown_seconds"
+        case contentKey = "content_key"
+    }
+
+    var succeeded: Bool { ["verified_no_change", "repaired"].contains(state) }
+    var terminal: Bool { succeeded || ["needs_review", "failed", "received"].contains(state) }
+    var label: String {
+        switch state {
+        case "queued":
+            if let seconds = cooldownSeconds, seconds > 0 {
+                return "Prioritized · checking in \(seconds / 60)m \(seconds % 60)s"
+            }
+            return "Prioritized · waiting for provider"
+        case "checking": return "Checking provider and matching IMDb…"
+        case "episodes_pending": return "Checking episode list…"
+        case "verified_no_change": return "Verified · no correction needed"
+        case "repaired": return "Repaired · ready to retry"
+        case "needs_review": return "Needs review · no safe match confirmed"
+        case "failed": return "Could not verify title"
+        default: return "Report saved"
+        }
+    }
+}
+
 @MainActor
 final class APIClient: ObservableObject {
     @Published private(set) var home: HomeResponse?
@@ -995,6 +1029,28 @@ final class APIClient: ObservableObject {
         if activeProfile?.id == profileID {
             await refreshProfileHistory()
         }
+    }
+
+    func submitTitleReport(_ contentKey: String) async throws -> ViewerReportProgress {
+        let url = endpoint("api", "reports")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = requestTimeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["scope_key": contentKey, "issue": "wrong_title"])
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: url)
+        return try JSONDecoder().decode(ViewerReportProgress.self, from: data)
+    }
+
+    func loadReportProgress(_ id: Int) async throws -> ViewerReportProgress {
+        let url = endpoint("api", "reports", String(id))
+        var request = URLRequest(url: url)
+        request.timeoutInterval = requestTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await perform(request)
+        try validate(response, data: data, url: url)
+        return try JSONDecoder().decode(ViewerReportProgress.self, from: data)
     }
 
     @discardableResult
