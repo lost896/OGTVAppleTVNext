@@ -207,27 +207,38 @@ private struct CollectionWorldExperience: View {
     private var inLibraryCount: Int { members.filter(\.inDatabase).count }
     private var art: [String] {
         var seen = Set<String>()
-        var urls: [String] = [content.poster]
-        for member in members {
-            if !member.backdrop.isEmpty, seen.insert(member.backdrop).inserted { urls.append(member.backdrop) }
+        let landscapes = members.compactMap { member -> String? in
+            guard !member.backdrop.isEmpty, seen.insert(member.backdrop).inserted else { return nil }
+            return member.backdrop
         }
-        for member in members {
-            if !member.poster.isEmpty, seen.insert(member.poster).inserted { urls.append(member.poster) }
-        }
-        return urls
+        // Don't enlarge portrait posters into a full-screen backdrop when
+        // proper landscape photography exists.
+        if !landscapes.isEmpty { return landscapes }
+        return content.poster.isEmpty ? [] : [content.poster]
     }
     private var libraryFraction: Double {
         members.isEmpty ? 0 : Double(inLibraryCount) / Double(members.count)
     }
 
     var body: some View {
-        ZStack {
-            CinematicBackground(
-                urls: art,
-                title: content.name,
-                style: .collection,
-                active: opened == nil
-            )
+        GeometryReader { viewport in
+            ZStack {
+                // The artwork must not participate in the foreground's size.
+                Color.clear
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                    .background {
+                        CinematicBackground(
+                            urls: art,
+                            title: content.name,
+                            style: .collection,
+                            active: opened == nil,
+                            highResolution: true
+                        )
+                        .frame(width: viewport.size.width, height: viewport.size.height)
+                        .clipped()
+                        .ignoresSafeArea()
+                    }
+                    .allowsHitTesting(false)
             // A horizontal shelf belongs in a fixed collection layout. A
             // nested vertical ScrollView lets tvOS focus scrolling overshoot
             // and push the entire poster row above the display.
@@ -287,7 +298,7 @@ private struct CollectionWorldExperience: View {
             .padding(.horizontal, 72)
             .padding(.top, 32)
             .padding(.bottom, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .disabled(busy || !candidates.isEmpty)
             .allowsHitTesting(!busy && candidates.isEmpty)
             if busy {
@@ -297,6 +308,8 @@ private struct CollectionWorldExperience: View {
                 Color.black.opacity(0.62).ignoresSafeArea()
                 candidatePicker
             }
+            }
+            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
         }
         .onExitCommand {
             if busy { return }

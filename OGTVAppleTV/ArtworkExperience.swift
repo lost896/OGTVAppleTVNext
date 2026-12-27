@@ -160,13 +160,21 @@ struct CinematicBackground: View {
     var style: CinemaAtmosphereStyle = .ambient
     var active: Bool = true
     var rotationSeconds: Double? = nil
+    var highResolution = false
     @State private var index = 0
     @State private var drift = false
     @State private var palette: CinemaPalette = .brand
 
     private var usable: [String] {
         var seen = Set<String>()
-        return urls.filter { !$0.isEmpty && seen.insert($0).inserted }
+        return urls.map { raw in
+            guard highResolution, let url = URL(string: raw),
+                  ["image.tmdb.org", "img.xcdn.to"].contains(url.host?.lowercased() ?? ""),
+                  url.path.hasPrefix("/t/p/"), !url.lastPathComponent.isEmpty else { return raw }
+            // TMDB offers a TV-appropriate 1280px backdrop and original
+            // artwork. Use the original only for full-screen backgrounds.
+            return "https://image.tmdb.org/t/p/original/\(url.lastPathComponent)"
+        }.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     private var currentURL: String {
