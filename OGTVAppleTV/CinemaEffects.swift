@@ -568,6 +568,7 @@ struct CinemaAtmosphereView: View {
     var style: CinemaAtmosphereStyle = .ambient
     var intensity: Double = 1.0
     var active: Bool = true
+    var suspended: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -578,7 +579,7 @@ struct CinemaAtmosphereView: View {
     }
 
     private var animating: Bool {
-        enabled && !reduceMotion
+        enabled && !reduceMotion && !suspended
     }
 
     private var profile: (energy: Double, grain: Double, scale: CGFloat, fps: Int) {

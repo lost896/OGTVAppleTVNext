@@ -430,6 +430,7 @@ private struct HomeExperience: View {
 
     @State private var heroIndex = 0
     @State private var heroHasFocus = false
+    @State private var homeScrolling = false
     @FocusState private var heroControl: HeroControl?
 
     private var heroItems: [MediaItem] {
@@ -459,7 +460,7 @@ private struct HomeExperience: View {
     }
 
     private var rotationTaskID: String {
-        "\(heroItems.map(\.contentKey).joined(separator: "|"))|\(active)|\(heroRotates)|\(reduceMotion)"
+        "\(heroItems.map(\.contentKey).joined(separator: "|"))|\(active)|\(heroRotates)|\(reduceMotion)|\(homeScrolling)"
     }
 
     var body: some View {
@@ -468,12 +469,13 @@ private struct HomeExperience: View {
                 urls: heroArt,
                 title: heroItem?.title ?? "OGTV",
                 style: .ambient,
-                active: active
+                active: active,
+                pauseMotion: homeScrolling
             )
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 38) {
+                    LazyVStack(alignment: .leading, spacing: 38) {
                         header.id("home-top")
                         hero.frame(minHeight: geometry.size.height * 0.56, alignment: .bottom)
                         if !watchlist.saved.isEmpty {
@@ -488,6 +490,9 @@ private struct HomeExperience: View {
                     }
                     .padding(.horizontal, 72)
                     .padding(.top, 42)
+                }
+                .observeHomeScroll { scrolling in
+                    homeScrolling = scrolling
                 }
                 .onChange(of: topRequest) { _, _ in
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("home-top", anchor: .top) }
@@ -506,7 +511,7 @@ private struct HomeExperience: View {
         }
         .task(id: rotationTaskID) {
             if heroIndex >= heroItems.count { heroIndex = 0 }
-            guard heroItems.count > 1, active, heroRotates, !reduceMotion else { return }
+            guard heroItems.count > 1, active, heroRotates, !reduceMotion, !homeScrolling else { return }
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(15))
@@ -869,7 +874,7 @@ private struct HomeExperience: View {
                     trailing: "\(api.episodeItems.count) EPISODES"
                 )
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 22) {
+                    LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(Array(episodeGroups.enumerated()), id: \.offset) { _, group in
                             let item = group[0]
                             EpisodeHomeCard(item: item, releases: group, open: { open(item) })
@@ -1318,4 +1323,16 @@ private func splitGenres(_ raw: String) -> [String] {
     raw.split(whereSeparator: { $0 == "," || $0 == "|" || $0 == "/" })
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
+}
+
+
+private extension View {
+    @ViewBuilder
+    func observeHomeScroll(_ action: @escaping (Bool) -> Void) -> some View {
+        if #available(tvOS 18.0, *) {
+            self.onScrollPhaseChange { _, phase in action(phase != .idle) }
+        } else {
+            self
+        }
+    }
 }

@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 @MainActor
 final class OGTVArtworkPipeline: ObservableObject {
     static let shared = OGTVArtworkPipeline()
 
-    private let decoded = NSCache<NSURL, UIImage>()
-    private var inFlight: [URL: Task<UIImage, Error>] = [:]
+    private let decoded = NSCache<NSString, UIImage>()
+    private var inFlight: [String: Task<UIImage, Error>] = [:]
     private var paletteCache: [URL: CinemaPalette] = [:]
     private let session: URLSession
 
@@ -21,12 +22,15 @@ final class OGTVArtworkPipeline: ObservableObject {
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
         configuration.timeoutIntervalForRequest = 20
+        configuration.httpMaximumConnectionsPerHost = 4
         session = URLSession(configuration: configuration)
     }
 
-    func image(for url: URL) async throws -> UIImage {
-        if let cached = decoded.object(forKey: url as NSURL) { return cached }
-        if let task = inFlight[url] { return try await task.value }
+    func image(for url: URL, maxPixelSize: Int = 720) async throws -> UIImage {
+        let pixels = max(128, min(2160, maxPixelSize))
+        let cacheKey = "\(url.absoluteString)|\(pixels)"
+        if let cached = decoded.object(forKey: cacheKey as NSString) { return cached }
+        if let task = inFlight[cacheKey] { return try await task.value }
 
         let session = session
         let task = Task<UIImage, Error> {
@@ -35,9 +39,23 @@ final class OGTVArtworkPipeline: ObservableObject {
                     var request = URLRequest(url: url)
                     request.cachePolicy = attempt == 0 ? .returnCacheDataElseLoad : .reloadIgnoringLocalCacheData
                     let (data, response) = try await session.data(for: request)
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode),
-                          let image = UIImage(data: data) else {
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    // Decode a display-sized bitmap away from the main actor.
+                    // The original compressed artwork remains in URLCache.
+                    let image = await Task.detached(priority: .utility) { () -> UIImage? in
+                        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+                        let options: [CFString: Any] = [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceShouldCacheImmediately: true,
+                            kCGImageSourceThumbnailMaxPixelSize: pixels
+                        ]
+                        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                        return UIImage(cgImage: thumbnail)
+                    }.value
+                    guard let image else {
                         session.configuration.urlCache?.removeCachedResponse(for: request)
                         throw URLError(.cannotDecodeContentData)
                     }
@@ -49,18 +67,16 @@ final class OGTVArtworkPipeline: ObservableObject {
             }
             throw URLError(.cannotDecodeContentData)
         }
-        inFlight[url] = task
-        defer { inFlight[url] = nil }
+        inFlight[cacheKey] = task
+        defer { inFlight[cacheKey] = nil }
         let image = try await task.value
-        decoded.setObject(image, forKey: url as NSURL, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1)
+        decoded.setObject(image, forKey: cacheKey as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 1)
         return image
     }
 
-    /// Returns the GPU atmosphere palette for an image, extracting it once.
-    /// It shares the same in-flight download as the visible artwork.
     func palette(for url: URL) async throws -> CinemaPalette {
         if let cached = paletteCache[url] { return cached }
-        let image = try await image(for: url)
+        let image = try await image(for: url, maxPixelSize: 1920)
         try Task.checkCancellation()
         let palette = CinemaColorExtractor.palette(from: image)
         paletteCache[url] = palette
@@ -87,6 +103,7 @@ struct OGTVArtwork: View {
     let url: String
     let title: String
     var contentMode: ContentMode = .fill
+    var maxPixelSize: Int = 720
 
     private var imageID: ObjectIdentifier? {
         image.map { ObjectIdentifier($0) }
@@ -139,7 +156,7 @@ struct OGTVArtwork: View {
             failed = false
             guard let resolved = api.artworkURL(url) else { failed = true; return }
             do {
-                let loaded = try await OGTVArtworkPipeline.shared.image(for: resolved)
+                let loaded = try await OGTVArtworkPipeline.shared.image(for: resolved, maxPixelSize: maxPixelSize)
                 try Task.checkCancellation()
                 image = loaded
                 imageTitle = title
@@ -161,6 +178,7 @@ struct CinematicBackground: View {
     var active: Bool = true
     var rotationSeconds: Double? = nil
     var highResolution = false
+    var pauseMotion = false
     @State private var index = 0
     @State private var drift = false
     @State private var palette: CinemaPalette = .brand
@@ -194,7 +212,7 @@ struct CinematicBackground: View {
     }
 
     private var rotationKey: RotationKey {
-        RotationKey(urls: usable, active: active, seconds: Int(effectiveInterval))
+        RotationKey(urls: usable, active: active && !pauseMotion, seconds: Int(effectiveInterval))
     }
 
     var body: some View {
@@ -204,7 +222,7 @@ struct CinematicBackground: View {
             ZStack {
                 OGTVTheme.background
                 if !usable.isEmpty {
-                    OGTVArtwork(url: currentURL, title: title)
+                    OGTVArtwork(url: currentURL, title: title, maxPixelSize: 1920)
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                         .scaleEffect(reduceMotion || !motionEnabled ? 1 : (drift ? 1.08 : 1.04))
@@ -214,7 +232,7 @@ struct CinematicBackground: View {
                         )
                         .animation(.easeInOut(duration: effectiveInterval), value: drift)
                 }
-                CinemaAtmosphereView(palette: palette, style: style, active: active)
+                CinemaAtmosphereView(palette: palette, style: style, active: active, suspended: pauseMotion)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                 LinearGradient(
                     colors: [Color.black.opacity(0.44), .clear],
@@ -238,13 +256,12 @@ struct CinematicBackground: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .task(id: rotationKey) {
-            index = 0
-            drift = false
-            guard active, !usable.isEmpty else { return }
+            guard active, !pauseMotion, !usable.isEmpty else { return }
+            if index >= usable.count { index = 0 }
             while !Task.isCancelled {
                 withAnimation(.easeInOut(duration: effectiveInterval)) { drift.toggle() }
                 if usable.count > 1, let next = api.artworkURL(usable[(index + 1) % usable.count]) {
-                    Task { _ = try? await OGTVArtworkPipeline.shared.image(for: next) }
+                    Task { _ = try? await OGTVArtworkPipeline.shared.image(for: next, maxPixelSize: 1920) }
                 }
                 do {
                     try await Task.sleep(for: .seconds(effectiveInterval))
