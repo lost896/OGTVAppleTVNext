@@ -98,9 +98,6 @@ struct CatalogExperience: View {
                 .padding(.horizontal, 72)
                 .padding(.top, 54)
             }
-            .onExitCommand {
-                navigationFocus.wrappedValue = .dock(kind == "movie" ? 1 : 2)
-            }
             .onChange(of: navigationFocus.wrappedValue) { _, target in
                 if case .card(let key) = target { lastFocusedCard = key }
             }

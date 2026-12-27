@@ -134,7 +134,6 @@ struct MyListExperience: View {
                 .padding(.horizontal, 72)
                 .padding(.top, 54)
             }
-            .onExitCommand { navigationFocus.wrappedValue = .dock(4) }
             .onChange(of: navigationFocus.wrappedValue) { _, target in
                 if case .card(let key) = target { lastFocusedCard = key }
             }

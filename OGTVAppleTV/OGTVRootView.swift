@@ -240,6 +240,11 @@ struct OGTVRootView: View {
             if selectedTab == DockSlot.home {
                 navigationFocus = nil
                 homeTopRequest += 1
+            } else if case .dock = navigationFocus {
+                // Back from a tab's contents returns to its bar; Back again
+                // from any bar control actually changes the page to Home.
+                selectedTab = DockSlot.home
+                focusHomeBar(DockSlot.home)
             } else {
                 focusHomeBar(selectedTab)
             }

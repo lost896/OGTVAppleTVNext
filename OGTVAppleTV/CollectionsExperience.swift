@@ -86,7 +86,6 @@ struct CollectionsExperience: View {
                 .padding(.horizontal, 72)
                 .padding(.top, 54)
             }
-            .onExitCommand { navigationFocus.wrappedValue = .dock(3) }
             .onChange(of: navigationFocus.wrappedValue) { _, target in
                 if case .card(let id) = target, id.hasPrefix("collection:") { lastFocusedCard = id }
             }
