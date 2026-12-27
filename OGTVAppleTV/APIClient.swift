@@ -1015,7 +1015,7 @@ final class APIClient: ObservableObject {
         let (data, response) = try await perform(request)
         try validate(response, data: data, url: request.url!)
         return try JSONDecoder().decode([WatchHistoryEntry].self, from: data)
-            .filter { $0.contentKey == parentContentKey }
+            .filter { $0.seriesParentKey == parentContentKey }
     }
 
     func saveWatchProgress(_ contentKey: String, position: Double, duration: Double, profileID: String?) async {

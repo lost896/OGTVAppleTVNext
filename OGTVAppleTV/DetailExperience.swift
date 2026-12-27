@@ -924,7 +924,7 @@ struct DetailExperience: View {
                     try Task.checkCancellation()
                     seriesResumeEpisode = SeriesResumePolicy.latestUnfinished(in: history, episodes: episodes, parentKey: content.contentKey)
                     seriesResumePosition = seriesResumeEpisode.flatMap { ep in
-                        history.first { $0.episodeKey == key(ep) && !$0.completed && ViewingProgressPolicy.canResume(position: $0.positionSeconds, duration: $0.durationSeconds) }?.positionSeconds
+                        history.first { $0.unfinished && SeriesResumePolicy.episode(for: $0, in: [ep], parentKey: content.contentKey) != nil }?.positionSeconds
                     }
                     for entry in history where entry.completed || (entry.durationSeconds > 0 && entry.positionSeconds / entry.durationSeconds >= 0.9) {
                         let parts = entry.episodeKey?.split(separator: ":") ?? []
@@ -949,7 +949,7 @@ struct DetailExperience: View {
                 }
                 // Journal cards other than the global latest entry also need
                 // their own latest episode, not the series' first unwatched row.
-                if autoplay, target == nil, let latest = history?.first,
+                if autoplay, target == nil, let latest = history?.first(where: { $0.completed || $0.unfinished }),
                    let current = SeriesResumePolicy.episode(for: latest, in: episodes, parentKey: content.contentKey),
                    let index = episodes.firstIndex(where: { $0.id == current.id }) {
                     target = latest.completed || (latest.durationSeconds > 0 && latest.positionSeconds >= latest.durationSeconds * 0.9)
@@ -1069,7 +1069,7 @@ struct DetailExperience: View {
                     seriesResumeEpisode = nil
                     seriesResumePosition = nil
                 }
-            } else if ViewingProgressPolicy.canResume(position: position, duration: duration) {
+            } else if SeriesResumePolicy.canResume(position: position, duration: duration) {
                 watched.remove(activeEpisode.id)
                 seriesResumeEpisode = activeEpisode
                 seriesResumePosition = position

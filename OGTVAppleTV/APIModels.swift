@@ -174,25 +174,53 @@ struct WatchHistoryEntry: Decodable {
     let positionSeconds: Double
     let durationSeconds: Double
     let completed: Bool
+    var parentContentKey: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case contentKey = "content_key", episodeKey = "episode_key"
+        case contentKey = "content_key", episodeKey = "episode_key", parentContentKey = "parent_content_key"
         case positionSeconds = "position_seconds", durationSeconds = "duration_seconds", completed
+    }
+
+    var seriesParentKey: String {
+        if let parentContentKey { return parentContentKey }
+        let parts = contentKey.split(separator: ":")
+        if parts.count == 4, parts[0] == "tv", parts[2].hasPrefix("s"), parts[3].hasPrefix("e") {
+            return parts.prefix(2).joined(separator: ":")
+        }
+        return contentKey
+    }
+
+    var unfinished: Bool {
+        !completed && SeriesResumePolicy.canResume(position: positionSeconds, duration: durationSeconds)
     }
 }
 
-/// History is returned newest-first by Core. Only exact, playable episode
-/// identities with genuinely unfinished progress are eligible for resume.
+/// Core returns a playable content_key (tv:123:s4:e6), a parent_content_key
+/// (tv:123), and a stored episode_key (123:4:6). Match both identities,
+/// preserving the parent so episodes of different shows cannot be confused.
 enum SeriesResumePolicy {
+    static func canResume(position: Double, duration: Double) -> Bool {
+        // A zero-position checkpoint with real duration still identifies a
+        // started episode. Mark-unwatched uses 0/1, which is not playback.
+        position.isFinite && duration.isFinite && position >= 0
+            && (position > 0 || duration > 1)
+            && (duration <= 0 || position < duration * 0.9)
+    }
+
     static func episode(for entry: WatchHistoryEntry, in episodes: [EpisodeRecord], parentKey: String) -> EpisodeRecord? {
-        guard entry.contentKey == parentKey, let episodeKey = entry.episodeKey else { return nil }
+        guard entry.seriesParentKey == parentKey, let stored = entry.episodeKey,
+              parentKey.hasPrefix("tv:") else { return nil }
+        let id = String(parentKey.dropFirst(3))
         return episodes.first { ep in
-            ep.isPlaybackAvailable && (ep.episodeKey ?? "\(parentKey):s\(ep.season):e\(ep.episode)") == episodeKey
+            let canonical = "\(parentKey):s\(ep.season):e\(ep.episode)"
+            let raw = "\(id):\(ep.season):\(ep.episode)"
+            return ep.isPlaybackAvailable && (stored == canonical || stored == raw)
+                && (entry.contentKey == parentKey || entry.contentKey == canonical)
         }
     }
 
     static func latestUnfinished(in history: [WatchHistoryEntry], episodes: [EpisodeRecord], parentKey: String) -> EpisodeRecord? {
-        for entry in history where !entry.completed && ViewingProgressPolicy.canResume(position: entry.positionSeconds, duration: entry.durationSeconds) {
+        for entry in history where entry.unfinished {
             if let ep = episode(for: entry, in: episodes, parentKey: parentKey) { return ep }
         }
         return nil

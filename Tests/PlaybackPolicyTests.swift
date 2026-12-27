@@ -47,6 +47,25 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(SeriesResumePolicy.episode(for: history[2], in: episodes, parentKey: parent)?.episode, 7)
     }
 
+    func testCoreHistoryWireFormatAndVeryEarlyRandomEpisode() throws {
+        let episodes = try JSONDecoder().decode([EpisodeRecord].self, from: Data("""
+        [{"season":1,"episode":1},{"season":3,"episode":1},{"season":6,"episode":21}]
+        """.utf8))
+        let history = try JSONDecoder().decode([WatchHistoryEntry].self, from: Data("""
+        [{"content_key":"tv:123:s1:e1","parent_content_key":"tv:123","episode_key":"123:1:1","position_seconds":0,"duration_seconds":1,"completed":false},
+         {"content_key":"tv:123:s3:e1","parent_content_key":"tv:123","episode_key":"123:3:1","position_seconds":0,"duration_seconds":1317.399,"completed":false},
+         {"content_key":"tv:123:s6:e21","parent_content_key":"tv:123","episode_key":"123:6:21","position_seconds":3.7755,"duration_seconds":1336.626,"completed":false},
+         {"content_key":"tv:456:s3:e1","parent_content_key":"tv:456","episode_key":"456:3:1","position_seconds":30,"duration_seconds":1317,"completed":false}]
+        """.utf8))
+        let filtered = history.filter { $0.seriesParentKey == "tv:123" }
+        XCTAssertEqual(filtered.count, 3)
+        XCTAssertFalse(filtered[0].unfinished)
+        XCTAssertTrue(filtered[1].unfinished)
+        XCTAssertEqual(SeriesResumePolicy.latestUnfinished(in: filtered, episodes: episodes, parentKey: "tv:123")?.id, "s3e1")
+        XCTAssertEqual(SeriesResumePolicy.latestUnfinished(in: Array(filtered.dropFirst(2)), episodes: episodes, parentKey: "tv:123")?.id, "s6e21")
+        XCTAssertNil(SeriesResumePolicy.episode(for: history[3], in: episodes, parentKey: "tv:123"))
+    }
+
     func testEnglishOnlyTrackSelection() {
         XCTAssertTrue(PlaybackSubtitle(url: "track", label: "English", language: nil).isEnglish)
         XCTAssertTrue(PlaybackSubtitle(url: "track", label: "", language: "en-US").isEnglish)
