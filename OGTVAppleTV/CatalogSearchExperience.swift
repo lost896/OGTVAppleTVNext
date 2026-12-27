@@ -294,6 +294,8 @@ struct SearchExperience: View {
     @State private var importPercent = 0.0
     @State private var message: String?
     @State private var providerToken = 0
+    @State private var providerSearchTask: Task<Void, Never>?
+    @State private var providerStatus: String?
     @State private var importTask: Task<Void, Never>?
 
     var body: some View {
@@ -322,6 +324,8 @@ struct SearchExperience: View {
         }
         .task(id: query) {
             providerToken += 1
+            providerSearchTask?.cancel()
+            providerStatus = nil
             providerResults = []
             do {
                 try await Task.sleep(for: .milliseconds(300))
@@ -330,7 +334,10 @@ struct SearchExperience: View {
             }
             await performSearch()
         }
-        .onDisappear { importTask?.cancel() }
+        .onDisappear {
+            importTask?.cancel()
+            providerSearchTask?.cancel()
+        }
         .overlay {
             if let importing {
                 VStack(spacing: 20) {
@@ -406,7 +413,7 @@ struct SearchExperience: View {
         if searching {
             HStack(spacing: 14) {
                 ProgressView().tint(OGTVTheme.accent)
-                Text("Searching your library…")
+                Text(providerStatus ?? "Searching your library…")
                     .font(.system(size: 21))
                     .foregroundStyle(OGTVTheme.textSecondary)
             }
@@ -503,10 +510,16 @@ struct SearchExperience: View {
         searching = true
         message = nil
         queryModel.remember(requested)
-        Task {
-            defer { if token == providerToken { searching = false } }
+        providerSearchTask?.cancel()
+        providerStatus = "Searching beyond your library…"
+        providerSearchTask = Task {
+            defer { if token == providerToken { searching = false; providerStatus = nil } }
             do {
-                let found = try await api.searchProvider(requested).results
+                let response = try await api.searchProvider(requested) { update in
+                    guard token == providerToken else { return }
+                    providerStatus = update
+                }
+                let found = response.results
                 guard token == providerToken, trimmedQuery == requested else { return }
                 providerResults = found
                 if found.isEmpty {
