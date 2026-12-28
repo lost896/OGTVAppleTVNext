@@ -53,7 +53,9 @@ struct DetailExperience: View {
     private var content: MediaItem { detail ?? item }
     private var episodes: [EpisodeRecord] { content.metadata.episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) } }
     private var seasons: [Int] { Array(Set(episodes.map(\.season))).sorted() }
-    private var visible: [EpisodeRecord] { episodes.filter { $0.season == season } }
+    private var singleSeason: Int? { seasons.count == 1 ? seasons.first : nil }
+    private var showsEpisodeList: Bool { singleSeason != nil || showingSeasonEpisodes }
+    private var visible: [EpisodeRecord] { episodes.filter { $0.season == (singleSeason ?? season) } }
     private func key(_ ep: EpisodeRecord) -> String { ep.episodeKey ?? "\(content.contentKey):s\(ep.season):e\(ep.episode)" }
     private func completeSeason(_ value: Int) -> Bool {
         let rows = episodes.filter { $0.season == value }
@@ -142,7 +144,7 @@ struct DetailExperience: View {
         .onExitCommand {
             if let next = pendingNext {
                 dismissUpNext(focusOn: next)
-            } else if content.kind == "tv", showingSeasonEpisodes {
+            } else if content.kind == "tv", showingSeasonEpisodes, singleSeason == nil {
                 returnToSeasonPosters()
             } else {
                 close()
@@ -325,28 +327,40 @@ struct DetailExperience: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
-                    seriesHeader.id("series-top")
-                    if showingSeasonEpisodes {
+                    seriesHeader.focusSection().id("series-top")
+                    if showsEpisodeList {
                         HStack(spacing: 20) {
-                            Button { returnToSeasonPosters() } label: {
-                                Label("All seasons", systemImage: "chevron.left")
-                                    .font(.system(size: 24, weight: .semibold))
+                            if singleSeason == nil {
+                                Button { returnToSeasonPosters() } label: {
+                                    Label("All seasons", systemImage: "chevron.left")
+                                        .font(.system(size: 24, weight: .semibold))
+                                }
+                                .buttonStyle(OGTVFocusStyle())
+                                .focusEffectDisabled()
                             }
-                            .buttonStyle(OGTVFocusStyle())
-                            .focusEffectDisabled()
                             SectionHeading(
                                 eyebrow: "EPISODE GUIDE",
-                                title: season == 0 ? "Specials" : "Season \(season)",
+                                title: (singleSeason ?? season) == 0 ? "Specials" : "Season \(singleSeason ?? season)",
                                 trailing: "\(visible.filter { watched.contains($0.id) }.count) OF \(visible.count) WATCHED"
                             )
                         }
                         .id("season-episodes")
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            ForEach(visible) { ep in
-                                episodeRow(ep).id(ep.id)
+                        // Short seasons must mount their focus targets even when
+                        // the first row is initially below the fold on tvOS.
+                        Group {
+                            if visible.count <= 24 {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    ForEach(visible) { ep in episodeRow(ep).id(ep.id) }
+                                }
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 14) {
+                                    ForEach(visible) { ep in episodeRow(ep).id(ep.id) }
+                                }
                             }
                         }
                         .padding(12)
+                        .focusSection()
+                        if singleSeason != nil, !content.metadata.cast.isEmpty { castRail }
                     } else {
                         SectionHeading(
                             eyebrow: "EVERY CHAPTER", title: "Seasons",
@@ -441,6 +455,15 @@ struct DetailExperience: View {
                     }
                 }
                 .font(.system(size: 24, weight: .semibold))
+                if let onlySeason = singleSeason {
+                    Button { jumpToSeason(onlySeason) } label: {
+                        Label("Browse episodes", systemImage: "list.bullet")
+                            .font(.system(size: 24, weight: .semibold))
+                    }
+                    .buttonStyle(OGTVFocusStyle())
+                    .focusEffectDisabled()
+                    .focused($focused, equals: "series-episodes")
+                }
                 reportControls
                 errorLabel
             }
@@ -960,7 +983,8 @@ struct DetailExperience: View {
                 target = target ?? currentSeriesEpisode ?? episodes.first
                 season = target?.season ?? 1
                 if !showingSeasonEpisodes {
-                    focused = currentSeriesEpisode == nil ? "season-poster-\(season)" : "series-primary"
+                    focused = currentSeriesEpisode != nil ? "series-primary"
+                        : (singleSeason != nil ? "series-episodes" : "season-poster-\(season)")
                 }
                 try Task.checkCancellation()
                 if autoplay, let target, target.isPlaybackAvailable {
